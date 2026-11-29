@@ -17,10 +17,10 @@ from larp_bot.adapters.aws import (
 from larp_bot.adapters.google_drive import (
     GoogleDriveAppsScriptClient,
     GoogleDriveMirroredUploader,
-    GoogleDriveRestClient,
     GoogleDriveStatisticsRepository,
     GoogleDriveTableStorage,
 )
+from larp_bot.adapters.google_drive.retry import RetryingGoogleDriveRestClient
 from larp_bot.adapters.transports import CloudflareTelegramEgress, MultiplexedDeferredTransport, VkApiTransport
 from larp_bot.adapters.yandex_disk.repository import YandexDiskRestClient, YandexDiskShowcaseRepository
 from larp_bot.application.chat_management import TelegramChatManagementService
@@ -106,7 +106,7 @@ async def build_aws_container(*, consumer: LambdaBatchConsumer | None = None) ->
         bucket=settings.aws_storage_bucket,
         function_name=settings.aws_disk_uploader_function,
     )
-    google_drive = GoogleDriveRestClient(secrets["GOOGLE_SERVICE_ACCOUNT_JSON"])
+    google_drive = RetryingGoogleDriveRestClient(secrets["GOOGLE_SERVICE_ACCOUNT_JSON"])
     google_table_bootstrap = GoogleDriveAppsScriptClient(
         settings.google_apps_script_url,
         secrets["GOOGLE_APPS_SCRIPT_HMAC_SECRET"],
