@@ -16,7 +16,7 @@ from larp_bot.adapters.database_snapshot import (
     YandexDiskSnapshotUploader,
 )
 from larp_bot.adapters.google_drive.apps_script import GoogleDriveAppsScriptClient
-from larp_bot.adapters.google_drive.statistics import GoogleDriveRestClient
+from larp_bot.adapters.google_drive.retry import RetryingGoogleDriveRestClient
 from larp_bot.application.database_snapshot import DatabaseSnapshotService
 from larp_bot.migration.dynamodb import DynamoMigrationStore, DynamoTableNames
 
@@ -60,7 +60,7 @@ async def _run() -> dict[str, object]:
         ),
     )
     folder_id = _required_env("GOOGLE_FOLDER_ID")
-    drive = GoogleDriveRestClient(secrets["google-service-account-json"])
+    drive = RetryingGoogleDriveRestClient(secrets["google-service-account-json"])
     bootstrap = GoogleDriveAppsScriptClient(
         _required_env("GOOGLE_APPS_SCRIPT_URL"),
         secrets["google-apps-script-hmac-secret"],
