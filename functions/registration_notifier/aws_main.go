@@ -223,6 +223,17 @@ type awsEventRepository struct {
 	table  string
 }
 
+func newAWSEventClient(config aws.Config) *dynamodb.Client {
+	// Match the Python AWS clients: pace bursts against the free-tier
+	// provisioned table instead of exhausting the SDK's three attempts.
+	// The invocation context also bounds retries and adaptive waits.
+	// Config is copied, keeping these settings local to the events client.
+	config.Retryer = nil
+	config.RetryMode = aws.RetryModeAdaptive
+	config.RetryMaxAttempts = 20
+	return dynamodb.NewFromConfig(config)
+}
+
 func (repository *awsEventRepository) scanRows(ctx context.Context) ([]dynamoEventRow, error) {
 	rows := make([]dynamoEventRow, 0)
 	var startKey map[string]types.AttributeValue
@@ -536,7 +547,7 @@ func handleAWSSchedule(ctx context.Context, _ json.RawMessage) (map[string]any, 
 	// pending forever. Leave the frozen legacy notifier behavior unchanged.
 	notifier.skipUnreachableVKRecipients = true
 	service := scheduler{
-		events:                    &awsEventRepository{client: dynamodb.NewFromConfig(config), table: env.EventsTable},
+		events:                    &awsEventRepository{client: newAWSEventClient(config), table: env.EventsTable},
 		recipients:                runtimeConfig,
 		notifier:                  notifier,
 		publisher:                 &awsCommandPublisher{client: sqs.NewFromConfig(config), fifoURL: env.FIFOURL},

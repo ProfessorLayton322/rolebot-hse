@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
@@ -25,6 +28,112 @@ type fakeSSM struct {
 
 type fakeAWSSQS struct {
 	inputs []*sqs.SendMessageInput
+}
+
+func testAWSEventClient(t *testing.T, handler http.HandlerFunc) *dynamodb.Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return newAWSEventClient(aws.Config{
+		Region:           "eu-central-1",
+		BaseEndpoint:     aws.String(server.URL),
+		Credentials:      credentials.NewStaticCredentialsProvider("test-key", "test-secret", ""),
+		HTTPClient:       server.Client(),
+		RetryMode:        aws.RetryModeStandard,
+		RetryMaxAttempts: 3,
+	})
+}
+
+func TestAWSEventDeliverySurvivesDynamoDBWriteThrottling(t *testing.T) {
+	const eventID = "87cb224b-ba88-4156-9233-55d4d878ac33"
+	attempts := 0
+	var savedPayload map[string]any
+	client := testAWSEventClient(t, func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		switch request.Header.Get("X-Amz-Target") {
+		case "DynamoDB_20120810.GetItem":
+			_ = json.NewEncoder(writer).Encode(map[string]any{
+				"Item": map[string]any{
+					"event_id":    map[string]string{"S": eventID},
+					"record_type": map[string]string{"S": "event"},
+					"_revision":   map[string]string{"N": "7"},
+					"payload": map[string]string{"S": `{"event_id":"` + eventID + `",` +
+						`"registration_open_notified_recipients":["telegram:1"],"other_field":"preserved"}`},
+				},
+			})
+		case "DynamoDB_20120810.UpdateItem":
+			attempts++
+			if attempts <= 3 {
+				writer.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(writer, `{"__type":"ProvisionedThroughputExceededException","message":"write capacity exceeded"}`)
+				return
+			}
+			var input struct {
+				Values map[string]map[string]string `json:"ExpressionAttributeValues"`
+			}
+			if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+				t.Error(err)
+			}
+			if input.Values[":expected_revision"]["N"] != "7" || input.Values[":next_revision"]["N"] != "8" {
+				t.Errorf("revision protection lost: %#v", input.Values)
+			}
+			if err := json.Unmarshal([]byte(input.Values[":payload"]["S"]), &savedPayload); err != nil {
+				t.Error(err)
+			}
+			_, _ = io.WriteString(writer, `{}`)
+		default:
+			t.Errorf("unexpected DynamoDB operation: %s", request.Header.Get("X-Amz-Target"))
+			writer.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	repository := awsEventRepository{client: client, table: "events"}
+	if attempts := client.Options().Retryer.MaxAttempts(); attempts != 20 {
+		t.Fatalf("DynamoDB retry budget must remain bounded at 20 attempts, got %d", attempts)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+	if err := repository.markRegistrationDelivered(ctx, eventID, []string{"telegram:1", "vk:2"}, now); err != nil {
+		t.Fatalf("delivery progress lost after transient throttling: %v", err)
+	}
+	if attempts != 4 || savedPayload["other_field"] != "preserved" || savedPayload["updated_at"] != now.Format(time.RFC3339Nano) {
+		t.Fatalf("unexpected persisted delivery: attempts=%d payload=%#v", attempts, savedPayload)
+	}
+	recipients := savedPayload["registration_open_notified_recipients"].([]any)
+	if len(recipients) != 2 || recipients[0] != "telegram:1" || recipients[1] != "vk:2" {
+		t.Fatalf("delivery markers lost or duplicated: %#v", recipients)
+	}
+}
+
+func TestAWSEventClientStopsRetryingWhenInvocationIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	attempts := 0
+	client := testAWSEventClient(t, func(writer http.ResponseWriter, request *http.Request) {
+		attempts++
+		writer.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		writer.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(writer, `{"__type":"ProvisionedThroughputExceededException","message":"write capacity exceeded"}`)
+		cancel()
+	})
+	_, err := client.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String("events")})
+	if !errors.Is(err, context.Canceled) || attempts != 1 {
+		t.Fatalf("cancelled invocation kept retrying: attempts=%d error=%v", attempts, err)
+	}
+}
+
+func TestAWSEventClientDoesNotRetryPermanentDynamoDBErrors(t *testing.T) {
+	attempts := 0
+	client := testAWSEventClient(t, func(writer http.ResponseWriter, request *http.Request) {
+		attempts++
+		writer.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		writer.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(writer, `{"__type":"ValidationException","message":"invalid request"}`)
+	})
+	_, err := client.Scan(context.Background(), &dynamodb.ScanInput{TableName: aws.String("events")})
+	if err == nil || attempts != 1 {
+		t.Fatalf("permanent failure retried or discarded: attempts=%d error=%v", attempts, err)
+	}
 }
 
 func TestAWSNotificationsCompleteForPermanentlyUnreachableVKRecipient(t *testing.T) {
