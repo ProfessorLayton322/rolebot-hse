@@ -946,16 +946,27 @@ async def test_same_day_confirmation_requires_replacement_consent_before_charact
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("Утренняя игра 12:00-13:00", "Дневная игра 13:00-15:00"),
+        ("13.30 - 16.00 Первая игра", "16.30 - 19.00 Вторая игра"),
+        ("16.30 - 19.00 Вторая игра", "13.30 - 16.00 Первая игра"),
+        ("13:30 - 16:00 Первая игра", "16:30 - 19:00 Вторая игра"),
+        ("13.30\u00a0–\u00a016.00 Первая игра", "16:30 — 19:00 Вторая игра"),
+    ],
+)
 async def test_non_overlapping_same_day_confirmation_skips_replacement_consent(
     disk_store: MemoryDiskStore,
     event: Event,
+    names: tuple[str, str],
 ) -> None:
-    event.game_date = date(2026, 11, 14)
-    event.name = "Утренняя игра 12:00-13:00"
+    event.game_date = date(2026, 12, 5)
+    event.name = names[0]
     other = event.model_copy(
         update={
             "event_id": "event-b1",
-            "name": "Дневная игра 13:00-15:00",
+            "name": names[1],
             "disk_resource_path": "disk:/larp-bot/events/event-b1-other.xlsx",
             "public_registration_url": "https://disk.example/public/other",
         }
