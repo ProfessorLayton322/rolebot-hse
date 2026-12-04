@@ -588,16 +588,21 @@ async def test_active_registration_rejects_a_new_enlist_operation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "names", [("Лесной предел", "Другая игра"), ("13.30 - 16.00 Игра", "15.30 – 19.00 Другая игра")]
+)
 async def test_same_day_confirmation_requires_consent_and_atomically_replaces_registration(
     disk_store: MemoryDiskStore,
     event: Event,
+    names: tuple[str, str],
 ) -> None:
     secret = "participant-secret"
     event.game_date = date(2026, 11, 14)
+    event.name = names[0]
     replaced_event = event.model_copy(
         update={
             "event_id": "event-b1",
-            "name": "Другая игра",
+            "name": names[1],
             "disk_resource_path": "disk:/larp-bot/events/event-b1-other.xlsx",
             "public_registration_url": "https://disk.example/public/other",
         }
@@ -676,6 +681,26 @@ async def test_same_day_confirmation_requires_consent_and_atomically_replaces_re
         ("Без времени", "День 13:00-15:00", True),
         ("Ошибка 24:00-25:00", "День 13:00-15:00", True),
         ("Назад 15:00-13:00", "День 13:00-15:00", True),
+        ("13.30 - 16.00 Первая игра", "16.30 - 19.00 Вторая игра", False),
+        ("16.30 - 19.00 Вторая игра", "13.30 - 16.00 Первая игра", False),
+        ("13:30 - 16:00 Первая игра", "16:30 - 19:00 Вторая игра", False),
+        ("13.30–16.00 Первая игра", "16.30—19.00 Вторая игра", False),
+        ("13:30\u00a0–\u00a016:00 Первая игра", "16.30\u202f—\u202f19.00 Вторая игра", False),
+        ("13.30 − 16.00 Первая игра", "16:30-19:00 Вторая игра", False),
+        ("Утро 9.00 - 10.00", "День 10:00 - 12:00", False),
+        ("13.30 - 16.00 Первая игра", "16.00 - 19.00 Вторая игра", False),
+        ("13.30 - 16.01 Первая игра", "16.00 - 19.00 Вторая игра", True),
+        ("13.30 – 16.00 Первая игра", "15.30 — 19.00 Вторая игра", True),
+        ("13.30 - 16.00 Первая игра", "13.30 - 16.00 Вторая игра", True),
+        ("13.30 - 19.00 Первая игра", "16.30 - 17.00 Вторая игра", True),
+        ("13.30 - 16.00 Первая игра", "Без времени", True),
+        ("Ошибка 24.00 - 25.00", "16.30 - 19.00 Вторая игра", True),
+        ("Ошибка 13.60 - 16.00", "16.30 - 19.00 Вторая игра", True),
+        ("Ошибка 113.30 - 16.00", "16.30 - 19.00 Вторая игра", True),
+        ("Ошибка 13.30 - 16.000", "16.30 - 19.00 Вторая игра", True),
+        ("Назад 16.00 - 13.30", "16.30 - 19.00 Вторая игра", True),
+        ("Ноль 13.30 - 13.30", "16.30 - 19.00 Вторая игра", True),
+        ("Ночь 23.00 - 02.00", "16.30 - 19.00 Вторая игра", True),
     ],
 )
 def test_confirmation_time_conflicts_are_extracted_from_event_names(
@@ -691,17 +716,28 @@ def test_confirmation_time_conflicts_are_extracted_from_event_names(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("Утренняя игра 12:00-13:00", "Дневная игра 13:00-15:00"),
+        ("13.30 - 16.00 Первая игра", "16.30 - 19.00 Вторая игра"),
+        ("16.30 - 19.00 Вторая игра", "13.30 - 16.00 Первая игра"),
+        ("13:30 - 16:00 Первая игра", "16:30 - 19:00 Вторая игра"),
+        ("13.30\u00a0–\u00a016.00 Первая игра", "16:30 — 19:00 Вторая игра"),
+    ],
+)
 async def test_non_overlapping_same_day_confirmation_keeps_both_games_confirmed(
     disk_store: MemoryDiskStore,
     event: Event,
+    names: tuple[str, str],
 ) -> None:
     secret = "participant-secret"
-    event.game_date = date(2026, 11, 14)
-    event.name = "Утренняя игра 12:00-13:00"
+    event.game_date = date(2026, 12, 5)
+    event.name = names[0]
     other = event.model_copy(
         update={
             "event_id": "event-b1",
-            "name": "Дневная игра 13:00-15:00",
+            "name": names[1],
             "disk_resource_path": "disk:/larp-bot/events/event-b1-other.xlsx",
             "public_registration_url": "https://disk.example/public/other",
         }

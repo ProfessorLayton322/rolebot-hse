@@ -54,7 +54,9 @@ _CYRILLIC_TRANSLITERATION = {
 }
 _START_PARAMETER_ALPHABET = string.ascii_letters + string.digits
 _MAX_START_PARAMETER_LENGTH = 64
-_GAME_TIME_PERIOD_RE = re.compile(r"(?<!\d)([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)(?!\d)")
+_GAME_TIME_PERIOD_RE = re.compile(
+    r"(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)\s*[-–—−]\s*([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)"
+)
 
 
 class DomainError(RuntimeError):
@@ -82,7 +84,7 @@ def same_day_signup_warning(game_date: date) -> str:
 
 
 def _game_time_period(event_name: str) -> tuple[int, int] | None:
-    """Extract a valid same-day time period from an event name as minutes."""
+    """Extract a same-day range, accepting colon/dot times and spaced common dashes."""
 
     match = _GAME_TIME_PERIOD_RE.search(event_name)
     if match is None:
