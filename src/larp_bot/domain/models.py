@@ -192,6 +192,7 @@ class Operation(StrEnum):
     SYNC_PROFILE = "SYNC_PROFILE"
     REFRESH_DAILY_PASS_TABLE = "REFRESH_DAILY_PASS_TABLE"
     REFRESH_EVENT_TABLES = "REFRESH_EVENT_TABLES"
+    REFRESH_EVENT_PROFILES = "REFRESH_EVENT_PROFILES"
     ENLIST = "ENLIST"
     UPDATE_PROFILE = "UPDATE_PROFILE"
     CONFIRM = "CONFIRM"
@@ -834,6 +835,10 @@ class DailyPassRefreshPayload(StrictModel):
     game_date: date
 
 
+class EventProfileRefreshPayload(StrictModel):
+    identities: list[BotIdentity] = Field(min_length=1)
+
+
 class StatisticsPayload(StrictModel):
     action: Literal["game", "link"]
     game_id: str | None = None
@@ -857,6 +862,7 @@ CommandPayload = (
     | PlayerAmountPayload
     | ProfileSyncPayload
     | DailyPassRefreshPayload
+    | EventProfileRefreshPayload
     | StatisticsPayload
     | EmptyPayload
 )
@@ -906,6 +912,9 @@ class OrderedRegistrationCommand(StrictModel):
             expected_group = f"profile:{self.platform.value}:{self.platform_user_id}"
             if not isinstance(self.payload, ProfileSyncPayload) or self.event_id != expected_group:
                 raise ValueError("SYNC_PROFILE requires ProfileSyncPayload and the user's profile group")
+        if self.operation is Operation.REFRESH_EVENT_PROFILES:
+            if not isinstance(self.payload, EventProfileRefreshPayload) or self.platform is not Platform.SYSTEM:
+                raise ValueError("REFRESH_EVENT_PROFILES requires EventProfileRefreshPayload and the system platform")
         if self.operation is Operation.REFRESH_DAILY_PASS_TABLE:
             if not isinstance(self.payload, DailyPassRefreshPayload):
                 raise ValueError("REFRESH_DAILY_PASS_TABLE requires DailyPassRefreshPayload")

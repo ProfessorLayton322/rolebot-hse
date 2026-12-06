@@ -14,6 +14,7 @@ from larp_bot.adapters.google_drive.statistics import (
 from larp_bot.adapters.google_drive.statistics_workbook import StatisticsWorkbook
 from larp_bot.domain.models import (
     AttendanceStatus,
+    EventProfileRefreshPayload,
     Operation,
     OrderedRegistrationCommand,
     Platform,
@@ -49,6 +50,8 @@ class StatisticsService:
         registrations: RegistrationService,
         season_year: Callable[[], int] = current_season_year,
         telegram_chat: TelegramChatGateway | None = None,
+        *,
+        batch_profile_updates: bool = False,
     ) -> None:
         self.repository = repository
         self.master_repository = master_repository
@@ -57,6 +60,7 @@ class StatisticsService:
         self.registrations = registrations
         self.season_year = season_year
         self.telegram_chat = telegram_chat
+        self.batch_profile_updates = batch_profile_updates
 
     @staticmethod
     def _identity(user: User) -> tuple[Platform, int]:
@@ -88,13 +92,14 @@ class StatisticsService:
             async with semaphore:
                 platform, user_id = self._identity(user)
                 await self.administration.users.grant_larp_experience(platform, user_id)
-                await self.registrations.enqueue_profile_updates(
-                    platform,
-                    user_id,
-                    idempotency_key=f"{operation_id}:statistics-experience",
-                    concurrency=1,
-                    excluded_event_ids=(event_id,),
-                )
+                if not self.batch_profile_updates:
+                    await self.registrations.enqueue_profile_updates(
+                        platform,
+                        user_id,
+                        idempotency_key=f"{operation_id}:statistics-experience",
+                        concurrency=1,
+                        excluded_event_ids=(event_id,),
+                    )
 
         async with asyncio.TaskGroup() as tasks:
             for user in experienced:
@@ -104,6 +109,14 @@ class StatisticsService:
             *(self.administration.users.get(*self._identity(user)) for user in experienced)
         )
         refreshed_users = [user for user in refreshed if user is not None]
+        if self.batch_profile_updates:
+            # Requeue even when experience is already granted: an earlier
+            # attempt may have failed before publishing every projection.
+            await self.registrations.enqueue_profile_batches(
+                refreshed_users,
+                idempotency_key=f"{operation_id}:statistics-experience",
+                excluded_event_ids=(event_id,),
+            )
         projected = await self.registrations.project_profiles_for_event(
             event_id,
             refreshed_users,
@@ -111,6 +124,29 @@ class StatisticsService:
         )
         if projected:
             await self.administration.refresh_event_tables(event_id)
+
+    async def refresh_event_profiles(self, command: OrderedRegistrationCommand) -> str:
+        payload = command.payload
+        assert isinstance(payload, EventProfileRefreshPayload)
+        event = await self.administration.events.get(command.event_id)
+        if event is None or event.archived_at is not None:
+            return "Игра уже удалена или архивирована"
+        users = [
+            user
+            for identity in payload.identities
+            if (user := await self.administration.users.get(identity.platform, identity.platform_user_id)) is not None
+        ]
+        projected = await self.registrations.project_profiles_for_event(
+            event.event_id,
+            users,
+            operation_id=command.operation_id,
+        )
+        # Always retry the uploads after a projection was committed. A failed
+        # replacement must not leave the authoritative tables stale forever.
+        if projected:
+            await self.administration.catalog.refresh(event)
+        await self.administration.refresh_pass_table(event.event_id)
+        return "Профили игроков обновлены"
 
     async def sync_profile(self, command: OrderedRegistrationCommand) -> str:
         payload = command.payload

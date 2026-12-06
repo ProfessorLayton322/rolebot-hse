@@ -20,6 +20,7 @@ from larp_bot.domain.models import (
     EnlistPayload,
     Event,
     EventDetailsPayload,
+    EventProfileRefreshPayload,
     EventStatus,
     NotificationPayload,
     Operation,
@@ -877,6 +878,72 @@ class RegistrationService:
                     queued += 1
 
             if len(page) < page_size:
+                return queued
+            last = page[-1]
+            after = (last.created_at, last.event_id)
+
+    async def enqueue_profile_batches(
+        self,
+        users: Sequence[User],
+        *,
+        idempotency_key: str,
+        excluded_event_ids: Collection[str] = (),
+    ) -> int:
+        """Queue one AWS projection/table rebuild per affected game, including linked profiles."""
+
+        identities: set[tuple[Platform, int]] = set()
+        for user in users:
+            for identity in await self._identities(*_user_identity(user)):
+                identities.add((identity.platform, identity.platform_user_id))
+        if not identities:
+            return 0
+        excluded = frozenset(excluded_event_ids)
+        queued = 0
+        after: tuple[datetime, str] | None = None
+        while True:
+            page = list(await self.events.list_page(after=after, archived=False, limit=MAX_EVENT_PAGE_SIZE))
+            if not page:
+                return queued
+            for event in page:
+                if event.event_id in excluded:
+                    continue
+                await self.catalog.ensure_migrated(event)
+                rows, leaders = await asyncio.gather(
+                    self.catalog.registrations.list_for_event(event.event_id),
+                    self.events.list_leaders(event.event_id),
+                )
+                keys = {row.participant_key for row in rows}
+                leader_ids = {(leader.platform, leader.platform_user_id) for leader in leaders}
+                affected = [
+                    BotIdentity(platform=platform, platform_user_id=user_id)
+                    for platform, user_id in sorted(identities)
+                    if self.key(platform, user_id, event.event_id) in keys or (platform, user_id) in leader_ids
+                ]
+                if not affected:
+                    continue
+                operation_id = str(uuid5(NAMESPACE_URL, f"larp-bot:{idempotency_key}:profile-batch:{event.event_id}"))
+                await self.publisher.publish(
+                    OrderedRegistrationCommand(
+                        operation_id=operation_id,
+                        event_id=event.event_id,
+                        operation=Operation.REFRESH_EVENT_PROFILES,
+                        platform=Platform.SYSTEM,
+                        platform_user_id=0,
+                        payload=EventProfileRefreshPayload(identities=affected),
+                    )
+                )
+                LOGGER.info(
+                    "ordered_command_enqueued",
+                    extra={
+                        "operation_id": operation_id,
+                        "event_id": event.event_id,
+                        "platform": Platform.SYSTEM.value,
+                        "operation": Operation.REFRESH_EVENT_PROFILES.value,
+                        "profile_count": len(affected),
+                    },
+                )
+                queued += 1
+            if len(page) < MAX_EVENT_PAGE_SIZE:
                 return queued
             last = page[-1]
             after = (last.created_at, last.event_id)

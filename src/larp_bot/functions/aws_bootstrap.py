@@ -186,6 +186,7 @@ async def build_aws_container(*, consumer: LambdaBatchConsumer | None = None) ->
         administration,
         registration_service,
         telegram_chat=telegram,
+        batch_profile_updates=True,
     )
     scheduled_game_closing = ScheduledGameClosingService(events, statistics, transport, publisher, administration)
     upload_completion = UploadCompletionService(events, users, config, transport, publisher)
