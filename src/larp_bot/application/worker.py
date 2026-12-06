@@ -148,6 +148,11 @@ class OrderedWorker:
                             await self.administration.create_daily_pass_table(command.payload.game_date)
                             default_text = ""
                             notifications_enabled = False
+                        elif command.operation is Operation.REFRESH_EVENT_PROFILES:
+                            if self.statistics is None:
+                                raise RuntimeError("statistics service is not configured")
+                            default_text = await self.statistics.refresh_event_profiles(command)
+                            notifications_enabled = False
                         elif command.operation is Operation.REFRESH_EVENT_TABLES:
                             if self.administration is None:
                                 raise RuntimeError("event administration service is not configured")
