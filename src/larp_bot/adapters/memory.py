@@ -12,6 +12,7 @@ from larp_bot.domain.models import (
     Event,
     EventStatus,
     OrderedRegistrationCommand,
+    PassReview,
     Platform,
     PrivilegedRole,
     Registration,
@@ -909,6 +910,7 @@ class MemoryRegistrationRepository:
             if registration.attendance_status is AttendanceStatus.CANCELLED:
                 registration.attendance_status = AttendanceStatus.WAITING
                 registration.created_at = queue_time
+                registration.pass_review = None
         registration.answer_id = answer_id
         registration.answer_queue_at = queue_time if answer_id is not None else None
         registration.last_operation_id = operation_id
@@ -972,6 +974,82 @@ class MemoryRegistrationRepository:
         registration.updated_at = datetime.now(UTC)
         return True
 
+    async def request_pass_review(
+        self,
+        event_id: str,
+        *,
+        participant_keys: Sequence[str],
+        review: PassReview,
+        character_wish: str,
+    ) -> bool:
+        rows = [self.rows[(event_id, key)] for key in participant_keys if (event_id, key) in self.rows]
+        waiting = [row for row in rows if row.attendance_status is AttendanceStatus.WAITING]
+        if (
+            not waiting
+            or any(row.attendance_status is AttendanceStatus.CONFIRMED for row in rows)
+            or any(row.pass_review is not None for row in waiting)
+        ):
+            return False
+        now = datetime.now(UTC)
+        for row in waiting:
+            row.pass_review = review
+            row.character_wish = character_wish
+            row.last_operation_id = review.request_id
+            row.updated_at = now
+        return True
+
+    async def resolve_pass_review(
+        self,
+        event_id: str,
+        *,
+        operation_id: str,
+        participant_keys: Sequence[str],
+        review: PassReview,
+        admit: bool,
+        character_wish: str,
+        linked: bool,
+        replaced_event_id: str | None = None,
+        replaced_participant_keys: Sequence[str] = (),
+    ) -> bool:
+        rows = [self.rows[(event_id, key)] for key in participant_keys if (event_id, key) in self.rows]
+        if any(row.pass_review == review and row.last_operation_id == operation_id for row in rows):
+            return True
+        if not any(row.pass_review == review and row.attendance_status is AttendanceStatus.WAITING for row in rows):
+            return False
+        if any(
+            row.attendance_status is AttendanceStatus.CONFIRMED
+            or (
+                row.attendance_status is AttendanceStatus.WAITING
+                and row.pass_review is not None
+                and row.pass_review != review
+            )
+            for row in rows
+        ):
+            return False
+        if admit and linked:
+            await self.confirm_linked(
+                event_id,
+                operation_id=operation_id,
+                participant_keys=participant_keys,
+                character_wish=character_wish,
+                replaced_event_id=replaced_event_id,
+                replaced_participant_keys=replaced_participant_keys,
+            )
+        elif admit:
+            await self.confirm(
+                event_id,
+                operation_id=operation_id,
+                participant_key=participant_keys[0],
+                character_wish=character_wish,
+                replaced_event_id=replaced_event_id,
+                replaced_participant_key=next(iter(replaced_participant_keys), None),
+            )
+        else:
+            await self.cancel_linked(event_id, operation_id=operation_id, participant_keys=participant_keys)
+        for row in rows:
+            row.pass_review = review
+        return True
+
     async def confirm(
         self,
         event_id: str,
@@ -994,6 +1072,7 @@ class MemoryRegistrationRepository:
             return False
         registration.character_wish = character_wish
         registration.attendance_status = AttendanceStatus.CONFIRMED
+        registration.pass_review = None
         registration.last_operation_id = operation_id
         registration.updated_at = datetime.now(registration.updated_at.tzinfo)
         return True
@@ -1019,6 +1098,7 @@ class MemoryRegistrationRepository:
                 replaced = self.rows.get((replaced_event_id, participant_key))
                 if replaced is not None and replaced.last_operation_id != operation_id:
                     replaced.attendance_status = AttendanceStatus.CANCELLED
+                    replaced.pass_review = None
                     replaced.last_operation_id = operation_id
                     replaced.updated_at = now
                     changed = True
@@ -1027,6 +1107,7 @@ class MemoryRegistrationRepository:
             if registration is not None and registration.last_operation_id != operation_id:
                 registration.character_wish = character_wish
                 registration.attendance_status = AttendanceStatus.CONFIRMED
+                registration.pass_review = None
                 registration.last_operation_id = operation_id
                 registration.updated_at = now
                 changed = True
@@ -1105,6 +1186,7 @@ class MemoryRegistrationRepository:
         if registration.last_operation_id == operation_id:
             return False
         registration.attendance_status = AttendanceStatus.CANCELLED
+        registration.pass_review = None
         registration.last_operation_id = operation_id
         registration.updated_at = datetime.now(registration.updated_at.tzinfo)
         return True
@@ -1121,6 +1203,7 @@ class MemoryRegistrationRepository:
             registration = self.rows.get((event_id, participant_key))
             if registration is not None and registration.last_operation_id != operation_id:
                 registration.attendance_status = AttendanceStatus.CANCELLED
+                registration.pass_review = None
                 registration.last_operation_id = operation_id
                 registration.updated_at = datetime.now(registration.updated_at.tzinfo)
                 changed = True

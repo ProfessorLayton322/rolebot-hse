@@ -763,6 +763,8 @@ class DynamoRegistrationRepository(_DynamoMemoryRepository[MemoryRegistrationRep
             "update_linked_character_wish",
             "update_linked_co_player_wish",
             "cancel_linked",
+            "request_pass_review",
+            "resolve_pass_review",
         }
         if method_name in linked_methods:
             keys = [(event_id, str(key)) for key in kwargs["participant_keys"]]

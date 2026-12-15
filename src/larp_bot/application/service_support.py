@@ -11,6 +11,7 @@ from larp_bot.domain.models import (
     AttendanceStatus,
     Button,
     Event,
+    OrderedRegistrationCommand,
     Registration,
     format_game_date,
 )
@@ -115,6 +116,9 @@ class MutationResult:
     notifications_enabled: bool = True
     buttons: tuple[Button, ...] | None = None
     replaced_event_id: str | None = None
+    pass_review_pending: bool = False
+    pass_review_player_command: OrderedRegistrationCommand | None = None
+    pass_review_player_text: str = ""
 
 
 SIFT_PROMOTED_PREFIX = "promoted:"

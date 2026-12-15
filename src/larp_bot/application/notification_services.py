@@ -33,7 +33,7 @@ from larp_bot.domain.security import participant_key
 
 from .deadlines import format_confirmation_deadline
 from .identity import global_users, identities_for_local_user
-from .navigation import cancellation_button, confirmation_button, main_menu_button
+from .navigation import PASS_REVIEW_PREFIX, cancellation_button, confirmation_button, main_menu_button
 from .notification_helpers import (
     _active_main_roster,
     _chat_link_recipient_keys,
@@ -635,10 +635,18 @@ class ConfirmationNotificationService:
         if command.participant_key is None:
             raise ValueError("participation command has no participant key")
         registration = await self.catalog.registrations.get(event.event_id, command.participant_key)
-        if registration is None or registration.last_operation_id != command.operation_id:
+        if registration is None:
             return 0
+        waiting_for_review = (
+            command.operation is Operation.CONFIRM
+            and registration.attendance_status is AttendanceStatus.WAITING
+            and registration.pass_review is not None
+            and registration.pass_review.request_id == command.operation_id
+        )
         expected = AttendanceStatus.WAITING if command.operation is Operation.ENLIST else AttendanceStatus.CONFIRMED
-        if registration.attendance_status is not expected:
+        if not waiting_for_review and (
+            registration.last_operation_id != command.operation_id or registration.attendance_status is not expected
+        ):
             return 0
         rows = await self.catalog.registrations.list_for_event(event.event_id)
         active = active_queue(rows, registration.answer_id if event.registration_question else None)
@@ -653,18 +661,28 @@ class ConfirmationNotificationService:
         action = "📝" if command.operation is Operation.ENLIST else "✅"
         verb = "записался на игру" if command.operation is Operation.ENLIST else "подтвердил участие в игре"
         roster = "Основной состав" if position <= answer_capacity(event, registration.answer_id) else "Запас"
-        text = (
-            f"{action} {player_name} {verb} {event_reference(event.name, event.game_date)}.\n"
-            f"{roster}, место {position}."
-        )
-        if event.registration_question is not None:
-            text += "\n" + answer_text(event, registration)
-        buttons = [Button(label="Управление игрой", value=f"ag:manage:{event.event_id}")]
+        if waiting_for_review:
+            text = (
+                f"🎫 {player_name} подтвердил участие в игре {event_reference(event.name, event.game_date)} "
+                "после дедлайна выдачи пропусков. Игроку нужен пропуск, заявка ожидает вашего решения."
+            )
+            buttons = [
+                Button(label=label, value=f"{PASS_REVIEW_PREFIX}{decision}:{event.event_id}:{command.operation_id}")
+                for label, decision in (("Допустить до игры", "a"), ("Исключить из игры", "r"))
+            ]
+        else:
+            text = (
+                f"{action} {player_name} {verb} {event_reference(event.name, event.game_date)}.\n"
+                f"{roster}, место {position}."
+            )
+            if event.registration_question is not None:
+                text += "\n" + answer_text(event, registration)
+            buttons = [Button(label="Управление игрой", value=f"ag:manage:{event.event_id}")]
         actor_identities = {
             (item.platform, item.platform_user_id)
             for item in await identities_for_local_user(self.users, command.platform, command.platform_user_id)
         }
-        seen = set(actor_identities)
+        seen = set() if waiting_for_review else set(actor_identities)
         delivered = 0
         records = await event_master_records(self.events, self.users, event.event_id)
         records.sort(key=lambda record: (record[0].platform is not Platform.TELEGRAM, record[0].platform_user_id))
