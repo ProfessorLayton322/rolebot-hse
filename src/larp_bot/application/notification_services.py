@@ -33,7 +33,7 @@ from larp_bot.domain.security import participant_key
 
 from .deadlines import format_confirmation_deadline
 from .identity import global_users, identities_for_local_user
-from .navigation import PASS_REVIEW_PREFIX, cancellation_button, confirmation_button, main_menu_button
+from .navigation import cancellation_button, confirmation_button, main_menu_button, pass_review_decision_buttons
 from .notification_helpers import (
     _active_main_roster,
     _chat_link_recipient_keys,
@@ -666,10 +666,7 @@ class ConfirmationNotificationService:
                 f"🎫 {player_name} подтвердил участие в игре {event_reference(event.name, event.game_date)} "
                 "после дедлайна выдачи пропусков. Игроку нужен пропуск, заявка ожидает вашего решения."
             )
-            buttons = [
-                Button(label=label, value=f"{PASS_REVIEW_PREFIX}{decision}:{event.event_id}:{command.operation_id}")
-                for label, decision in (("Допустить до игры", "a"), ("Исключить из игры", "r"))
-            ]
+            buttons = pass_review_decision_buttons(event.event_id, command.operation_id)
         else:
             text = (
                 f"{action} {player_name} {verb} {event_reference(event.name, event.game_date)}.\n"

@@ -49,9 +49,11 @@ from .deadlines import format_confirmation_deadline
 from .navigation import (
     ADMIN_MENU,
     CANCEL_FROM_NOTIFICATION_PREFIX,
+    LATE_PASS_REVIEWS_PREFIX,
     MAIN_MENU,
     PASS_REVIEW_PREFIX,
     admin_menu_button,
+    late_pass_reviews_button,
     main_menu_button,
 )
 from .ports import AdminConfigProvider, DeferredTransport, EventRepository, UserRepository, VkUserIdResolver, new_user
@@ -170,6 +172,9 @@ class ConversationCoreMixin(ConversationContext):
             response = await self._cancel_from_notification(
                 user, message, value.removeprefix(CANCEL_FROM_NOTIFICATION_PREFIX)
             )
+        elif message.callback is not None and value.startswith((LATE_PASS_REVIEWS_PREFIX, f"{PASS_REVIEW_PREFIX}v:")):
+            await self._clear(user)
+            response = await self._admin_game_action(user, message, value)
         elif message.callback is not None and value.startswith(PASS_REVIEW_PREFIX):
             response = await self._decide_pass_review(message, value)
         elif (retry := text_field_retry(user, message, value)) is not None:
@@ -249,7 +254,7 @@ class ConversationCoreMixin(ConversationContext):
                 reply_context=ReplyContext(
                     chat_id=message.chat_id,
                     peer_id=message.peer_id,
-                    buttons=[admin_menu_button()],
+                    buttons=[late_pass_reviews_button(event_id, label="⬅️ К списку"), admin_menu_button()],
                 ),
                 idempotency_key=f"{message.update_id}:{Operation.DECIDE_PASS_REVIEW.value}",
             )
