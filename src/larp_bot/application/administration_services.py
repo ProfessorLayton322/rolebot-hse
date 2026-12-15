@@ -317,6 +317,14 @@ class EventAdministrationService:
             limit=limit,
         )
 
+    async def pending_pass_reviews(self, event_id: str) -> dict[str, Registration]:
+        pending: dict[str, Registration] = {}
+        rows = await self.catalog.registrations.list_for_event(event_id)
+        for row in rows:
+            if row.attendance_status is AttendanceStatus.WAITING and row.pass_review is not None:
+                pending.setdefault(row.pass_review.request_id, row)
+        return pending
+
     async def waiting_registration_page(
         self,
         event_id: str,

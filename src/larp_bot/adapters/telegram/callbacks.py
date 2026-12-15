@@ -26,7 +26,7 @@ def encode_callback(value: str) -> str:
 def decode_callback(value: str) -> str:
     if value.startswith("ag:sc-"):
         return "ag:schedule-" + value.removeprefix("ag:sc-")
-    if value.startswith(("pr:a:", "pr:r:")):
+    if value.startswith(("pr:a:", "pr:r:", "pr:v:")):
         _, action, token, *event_parts = value.split(":", 3)
         try:
             raw = urlsafe_b64decode(token + "=" * (-len(token) % 4))

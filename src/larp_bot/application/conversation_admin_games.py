@@ -86,10 +86,11 @@ from .conversation_support import (
     game_files_button,
     game_management_button,
     notification_management_button,
+    player_management_button,
     user_id,
 )
 from .deadlines import MOSCOW_TIMEZONE, format_confirmation_deadline, next_night_03, tuesday_before_game_18
-from .navigation import admin_menu_button
+from .navigation import admin_menu_button, late_pass_reviews_button
 from .table_links import google_event_tables_ready
 
 
@@ -324,7 +325,7 @@ class AdministrationGamesMixin(ConversationContext):
         )
 
     @staticmethod
-    def _player_management(event: Event, *, can_manage: bool) -> BotResponse:
+    def _player_management(event: Event, *, can_manage: bool, can_review_passes: bool) -> BotResponse:
         buttons = [
             Button(label=LIST_WAITING_PLAYERS, value=f"ag:waiting:{event.event_id}"),
             Button(label=LIST_PLAYER_PROFILES, value=f"ag:profiles:{event.event_id}"),
@@ -335,6 +336,8 @@ class AdministrationGamesMixin(ConversationContext):
                 Button(label=REMOVE_WAITING_PLAYERS, value=f"ag:remove-waiting:{event.event_id}"),
                 Button(label=PROMOTE_RESERVE_PLAYER, value=f"ag:promote:{event.event_id}"),
             ]
+        if can_review_passes:
+            buttons.append(late_pass_reviews_button(event.event_id))
         buttons.append(game_management_button(event.event_id))
         return BotResponse(
             text=(f"Управление игроками игры {event_reference(event.name, event.game_date)}\n\nВыберите действие:"),
@@ -349,6 +352,13 @@ class AdministrationGamesMixin(ConversationContext):
     ) -> BotResponse:
         try:
             _, action, event_id = value.split(":", 2)
+            argument = ""
+            if action == "late-passes":
+                event_id, _, argument = event_id.partition(":")
+            elif action == "pass-review":
+                review_action, event_id, argument = event_id.split(":", 2)
+                if review_action != "v":
+                    raise ValueError("expected a pass review player callback")
         except ValueError:
             return BotResponse(text="Некорректное действие.")
         if not await self._has_admin_access(user):
@@ -649,7 +659,19 @@ class AdministrationGamesMixin(ConversationContext):
         if action == "waiting":
             return await self._show_waiting_players(user, event)
         if action == "players":
-            return self._player_management(event, can_manage=can_manage)
+            return self._player_management(event, can_manage=can_manage, can_review_passes=is_leader)
+        if action in {"late-passes", "pass-review"}:
+            if not is_leader:
+                return BotResponse(
+                    text="Этот список доступен мастерам игры.", buttons=[player_management_button(event_id)]
+                )
+            if action == "pass-review":
+                return await self._show_pass_review_player(event, argument)
+            try:
+                page = int(argument) if argument else 0
+            except ValueError:
+                return BotResponse(text="Некорректная страница.", buttons=[late_pass_reviews_button(event_id)])
+            return await self._show_late_pass_reviews(event, page)
         if action == "tables":
             await self._clear(user)
             pending_buttons = [game_files_button(event.event_id)]

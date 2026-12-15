@@ -37,7 +37,14 @@ from .conversation_support import (
     game_management_button,
     player_management_button,
 )
-from .navigation import ADMIN_MENU, admin_menu_button
+from .navigation import (
+    ADMIN_MENU,
+    LATE_PASS_REVIEWS_PREFIX,
+    PASS_REVIEW_PREFIX,
+    admin_menu_button,
+    late_pass_reviews_button,
+    pass_review_decision_buttons,
+)
 
 
 class AdministrationRostersMixin(ConversationContext):
@@ -125,6 +132,54 @@ class AdministrationRostersMixin(ConversationContext):
                 "на кнопках указаны имена из их профилей."
             ),
             buttons=buttons,
+        )
+
+    async def _show_late_pass_reviews(self, event: Event, page: int) -> BotResponse:
+        pending = list((await self.administration.pending_pass_reviews(event.event_id)).items())
+        last_page = max(0, (len(pending) - 1) // PAGE_SIZE)
+        page = min(max(0, page), last_page)
+        start = page * PAGE_SIZE
+        buttons = [
+            Button(
+                label=self._pass_review_player_name(player),
+                value=f"{PASS_REVIEW_PREFIX}v:{event.event_id}:{request_id}",
+            )
+            for request_id, player in pending[start : start + PAGE_SIZE]
+        ]
+        page_prefix = f"{LATE_PASS_REVIEWS_PREFIX}{event.event_id}:"
+        buttons.extend(
+            _pagination_buttons(
+                previous=f"{page_prefix}{page - 1}" if page else None,
+                following=f"{page_prefix}{page + 1}" if page < last_page else None,
+                cancel=player_management_button(event.event_id).value,
+            )
+        )
+        reference = event_reference(event.name, event.game_date)
+        text = f"Опоздавшие без пропуска · {reference}"
+        if not pending:
+            text += "\n\nНет заявок, ожидающих решения."
+        return BotResponse(text=text, buttons=buttons)
+
+    @staticmethod
+    def _pass_review_player_name(player: Registration) -> str:
+        return f"{player.display_name} ({player.nickname})" if player.nickname else player.display_name
+
+    async def _show_pass_review_player(self, event: Event, request_id: str) -> BotResponse:
+        pending = await self.administration.pending_pass_reviews(event.event_id)
+        player = pending.get(request_id)
+        back = late_pass_reviews_button(event.event_id, label="⬅️ К списку")
+        if player is None:
+            return BotResponse(text="Эта заявка больше не ожидает решения.", buttons=[back])
+        return BotResponse(
+            text=(
+                f"{self._pass_review_player_name(player)}\n"
+                f"Игра {event_reference(event.name, event.game_date)}\n\n"
+                "Игроку нужен пропуск. Подтверждение отправлено после дедлайна."
+            ),
+            buttons=[
+                *pass_review_decision_buttons(event.event_id, request_id, reject_label="Отказать в участии"),
+                back,
+            ],
         )
 
     async def _show_waiting_players(

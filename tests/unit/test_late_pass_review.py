@@ -10,6 +10,8 @@ from larp_bot.adapters.memory import MemoryDeferredTransport
 from larp_bot.adapters.telegram.adapter import parse_telegram_update, telegram_inline_payload
 from larp_bot.adapters.transports.deferred import CloudflareTelegramEgress
 from larp_bot.adapters.ymq.client import QueueEnvelope
+from larp_bot.application.conversation_support import PAGE_BACK, PAGE_FORWARD, PAGE_SIZE
+from larp_bot.application.navigation import PASS_REVIEW_PREFIX
 from larp_bot.application.services import ConfirmationNotificationService, OrderedMutationService
 from larp_bot.application.worker import OrderedWorker
 from larp_bot.domain.models import (
@@ -20,13 +22,16 @@ from larp_bot.domain.models import (
     Event,
     Operation,
     OrderedRegistrationCommand,
+    PassReview,
+    PassReviewDecisionPayload,
     Platform,
+    PrivilegedRole,
     Registration,
     TelegramUser,
     VkUser,
 )
 from tests.conftest import MemoryDiskStore
-from tests.unit.test_conversation import engine_setup
+from tests.unit.test_conversation import engine_setup, inbound
 from tests.unit.test_dynamodb_repositories import MemoryDynamoClient
 from tests.unit.test_worker import FakeConsumer
 
@@ -147,3 +152,94 @@ async def test_late_pass_review_routes_and_resolves_through_worker(
     assert ("подтверждено" if admit else "Вы не записаны") in player_texts[1]
     assert len(player_texts) == (3 if admit else 2)
     assert ("уже допущен" if admit else "уже исключён") in transport.sent[-1][3]
+
+
+@pytest.mark.parametrize("admit", [True, False])
+async def test_master_can_page_through_pending_late_pass_reviews_and_decide(
+    admit: bool, disk_store: MemoryDiskStore, event: Event
+) -> None:
+    event.event_id = str(uuid4())
+    engine, users, publisher, tables = await engine_setup(disk_store, event, tg_admin_ids={9})
+    await users.save(TelegramUser(tg_id=7, privileged_role=PrivilegedRole.GAMEMASTER))
+    await engine.events.add_leader(event.event_id, BotIdentity(platform=Platform.TELEGRAM, platform_user_id=7))
+
+    created_at = datetime.now(UTC)
+    rows = []
+    for index in range(PAGE_SIZE + 2):
+        player = BotIdentity(platform=Platform.TELEGRAM, platform_user_id=100 + index)
+        rows.append(
+            Registration(
+                event_id=event.event_id,
+                participant_key=engine.registrations.key(player.platform, player.platform_user_id, event.event_id),
+                created_at=created_at + timedelta(seconds=index),
+                display_name=f"Ёлкин Игрок {index}",
+                nickname="Лис",
+                wish_play="Нет",
+                character_wish="Врач",
+                pass_review=PassReview(
+                    request_id=str(uuid4()), player=player, identity_group=f"telegram:{player.platform_user_id}"
+                ),
+            )
+        )
+    duplicate = rows[0].model_copy(
+        update={
+            "participant_key": engine.registrations.key(Platform.VK, 200, event.event_id),
+            "display_name": "Дубликат профиля",
+            "created_at": created_at + timedelta(milliseconds=1),
+        }
+    )
+    unrelated = rows[0].model_copy(
+        update={"participant_key": "u" * 43, "display_name": "Обычный ожидающий", "pass_review": None}
+    )
+    resolved = rows[-1].model_copy(update={"attendance_status": AttendanceStatus.CONFIRMED})
+    await tables.import_missing([*rows[:-1], duplicate, unrelated, resolved])
+
+    update_id = 1
+
+    async def choose(response: BotResponse, label: str, *, user_id: int = 7) -> BotResponse:
+        nonlocal update_id
+        selected = next(i for i, button in enumerate(response.buttons) if button.label == label)
+        inline = telegram_inline_payload(response, user_id)["reply_markup"]["inline_keyboard"]
+        deferred = CloudflareTelegramEgress._message_payload(user_id, response.text, response.buttons)
+        encoded = [row[0]["callback_data"] for row in inline]
+        assert encoded == [row[0]["callback_data"] for row in deferred["reply_markup"]["inline_keyboard"]]
+        assert all(1 <= len(value.encode("utf-8")) <= 64 for value in encoded)
+        update_id += 1
+        update = parse_telegram_update(
+            {"update_id": update_id, "callback_query": {"from": {"id": user_id}, "data": encoded[selected]}}
+        )
+        assert update.callback == response.buttons[selected].value
+        return await engine.handle(update)
+
+    management = f"ag:players:{event.event_id}"
+    admin_menu = await engine.handle(inbound(1, management, callback=True, user_id=9))
+    assert "Опоздавшие без пропуска" not in {button.label for button in admin_menu.buttons}
+
+    menu = await engine.handle(inbound(1, management, callback=True, user_id=7))
+    denied = await choose(menu, "Опоздавшие без пропуска", user_id=9)
+    assert "доступен мастерам" in denied.text
+
+    first = await choose(menu, "Опоздавшие без пропуска")
+    labels = [button.label for button in first.buttons if button.value.startswith(f"{PASS_REVIEW_PREFIX}v:")]
+    assert labels == [f"Ёлкин Игрок {i} (Лис)" for i in range(PAGE_SIZE)]
+    second = await choose(first, PAGE_FORWARD)
+    assert [button.label for button in second.buttons if button.value.startswith(f"{PASS_REVIEW_PREFIX}v:")] == [
+        f"Ёлкин Игрок {PAGE_SIZE} (Лис)"
+    ]
+    assert (await choose(second, PAGE_BACK)).buttons == first.buttons
+    card = await choose(second, f"Ёлкин Игрок {PAGE_SIZE} (Лис)")
+    assert f"Ёлкин Игрок {PAGE_SIZE}" in card.text
+    assert [button.label for button in card.buttons] == ["Допустить до игры", "Отказать в участии", "⬅️ К списку"]
+
+    response = await choose(card, "Допустить до игры" if admit else "Отказать в участии")
+    assert response.command_enqueued
+    command = publisher.commands[0]
+    request = rows[PAGE_SIZE].pass_review
+    assert request is not None
+    assert command.operation is Operation.DECIDE_PASS_REVIEW
+    assert command.payload == PassReviewDecisionPayload(request_id=request.request_id, admit=admit)
+
+    await tables.cancel(event.event_id, operation_id=str(uuid4()), participant_key=rows[PAGE_SIZE].participant_key)
+    stale = await choose(second, f"Ёлкин Игрок {PAGE_SIZE} (Лис)")
+    assert "больше не ожидает решения" in stale.text
+    assert PAGE_FORWARD not in {button.label for button in (await choose(stale, "⬅️ К списку")).buttons}
