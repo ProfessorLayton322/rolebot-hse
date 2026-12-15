@@ -34,10 +34,12 @@ from .conversation_support import (
     MANAGE_GAMES,
     MANAGE_MODERATORS,
     PRIVILEGED_ROLE_LABELS,
+    SCHEDULED_DEADLINE_THURSDAY,
     SCHEDULED_TIME_INVALID,
     SEND_CONFIRMED_LINK,
     STATUS_CONFIRMATION,
     _admin_status_response,
+    _confirmation_deadline_management_prompt,
     _confirmation_deadline_response,
     _confirmed_notification_preview,
     _confirmed_notification_prompt,
@@ -45,7 +47,6 @@ from .conversation_support import (
     _game_date_response,
     _game_details_date_response,
     _scheduled_close_response,
-    _scheduled_confirmation_deadline_response,
     edit_game_button,
     game_management_button,
     notification_management_button,
@@ -58,6 +59,7 @@ from .deadlines import (
     next_saturday_game_date,
     parse_confirmation_deadline,
     parse_scheduled_action_time,
+    thursday_before_game_19,
 )
 from .identity import global_users
 from .services import confirmed_notification_text, is_plain_chat_link, player_notification_text
@@ -663,7 +665,7 @@ class AdministrationDialogMixin(ConversationContext):
                 )
             user.dialog_context["confirmation_open_at"] = opens_at.isoformat()
             user.dialog_state = "ADMIN_SCHEDULE_CONFIRMATION_DEADLINE"
-            return _scheduled_confirmation_deadline_response(back=Button(label=BACK, value=f"ag:schedule:{event_id}"))
+            return _confirmation_deadline_management_prompt(event)
         if user.dialog_state == "ADMIN_SCHEDULE_CONFIRMATION_DEADLINE":
             event_id = str(user.dialog_context["event_id"])
             event = await self.events.get(event_id)
@@ -671,22 +673,22 @@ class AdministrationDialogMixin(ConversationContext):
                 await self._clear(user)
                 return BotResponse(text="Игра не найдена.")
             try:
-                deadline = parse_confirmation_deadline(value)
+                if event.game_date is not None and value == f"{SCHEDULED_DEADLINE_THURSDAY}:{event_id}":
+                    deadline = thursday_before_game_19(event.game_date)
+                else:
+                    deadline = parse_confirmation_deadline(value)
             except ValueError:
-                return _scheduled_confirmation_deadline_response(
-                    back=Button(label=BACK, value=f"ag:schedule:{event_id}"),
-                    invalid="Некорректная дата и время. Попробуйте ещё раз.",
+                return _confirmation_deadline_management_prompt(
+                    event, invalid="Некорректная дата и время. Попробуйте ещё раз."
                 )
             opens_at = datetime.fromisoformat(str(user.dialog_context["confirmation_open_at"]))
             if deadline <= opens_at:
-                return _scheduled_confirmation_deadline_response(
-                    back=Button(label=BACK, value=f"ag:schedule:{event_id}"),
-                    invalid="Дедлайн должен быть строго позже открытия подтверждения.",
+                return _confirmation_deadline_management_prompt(
+                    event, invalid="Дедлайн должен быть строго позже открытия подтверждения."
                 )
             if event.scheduled_close_at is not None and deadline >= event.scheduled_close_at:
-                return _scheduled_confirmation_deadline_response(
-                    back=Button(label=BACK, value=f"ag:schedule:{event_id}"),
-                    invalid="Дедлайн подтверждения должен быть строго раньше закрытия игры.",
+                return _confirmation_deadline_management_prompt(
+                    event, invalid="Дедлайн подтверждения должен быть строго раньше закрытия игры."
                 )
             if event.status is not EventStatus.CREATED:
                 await self._clear(user)

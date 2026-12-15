@@ -10,6 +10,7 @@ NEAREST_THURSDAY = "Ближайший четверг 19:00"
 NEAREST_FRIDAY = "Ближайшая пятница 18:00"
 NEXT_SATURDAY = "Следующая суббота"
 NEXT_NIGHT_03 = "03:00 ночи после игры"
+THURSDAY_BEFORE_GAME_19 = "Четверг перед игрой 19:00"
 TUESDAY_BEFORE_GAME_18 = "Вторник перед игрой 18:00"
 _STRICT_DEADLINE = re.compile(r"\d{2}\.\d{2}\.\d{2} \d{2}:\d{2}")
 
@@ -73,5 +74,16 @@ def tuesday_before_game_18(game_date: date) -> datetime:
     return datetime.combine(
         game_date - timedelta(days=days_since_tuesday),
         time(hour=18),
+        tzinfo=MOSCOW_TIMEZONE,
+    )
+
+
+def thursday_before_game_19(game_date: date) -> datetime:
+    """Return 19:00 Moscow time on the Thursday strictly before a game."""
+
+    days_since_thursday = (game_date.weekday() - 3) % 7 or 7
+    return datetime.combine(
+        game_date - timedelta(days=days_since_thursday),
+        time(hour=19),
         tzinfo=MOSCOW_TIMEZONE,
     )

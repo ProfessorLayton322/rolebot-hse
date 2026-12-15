@@ -29,6 +29,7 @@ from .conversation_support import (
     PAGE_SIZE,
     SCHEDULE_CONFIRMATION_QUESTION,
     SCHEDULE_REGISTRATION_QUESTION,
+    SCHEDULED_DEADLINE_THURSDAY,
     SCHEDULED_TIME_INVALID,
     STATUS_REGISTRATION,
     _pagination_buttons,
@@ -45,6 +46,7 @@ from .deadlines import (
     format_confirmation_deadline,
     parse_confirmation_deadline,
     parse_scheduled_action_time,
+    thursday_before_game_19,
     tuesday_before_game_18,
 )
 
@@ -426,7 +428,10 @@ class AdministrationCreationMixin(ConversationContext):
                 invalid=invalid,
             )
         try:
-            deadline = parse_confirmation_deadline(value)
+            if value == SCHEDULED_DEADLINE_THURSDAY:
+                deadline = thursday_before_game_19(date.fromisoformat(str(context["game_date"])))
+            else:
+                deadline = parse_confirmation_deadline(value)
         except ValueError:
             return _scheduled_confirmation_deadline_response(
                 back=Button(
