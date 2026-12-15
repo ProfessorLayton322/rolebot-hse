@@ -5710,9 +5710,13 @@ async def test_main_menu_only_offers_actions_with_matching_games(
     inline = telegram_inline_payload(menu, 1)
     deferred = CloudflareTelegramEgress._message_payload(1, menu.text, menu.buttons)
     for payload in (inline, deferred):
-        callbacks = [button["callback_data"] for row in payload["reply_markup"]["inline_keyboard"] for button in row]
+        buttons = [button for row in payload["reply_markup"]["inline_keyboard"] for button in row]
+        callbacks = [button["callback_data"] for button in buttons]
         assert all(1 <= len(value.encode("utf-8")) <= 64 for value in callbacks)
         assert [decode_callback(value) for value in callbacks] == values
+        assert [button["text"] for button in buttons if button["callback_data"] == "Мои игры"] == (
+            ["🎭 Мои игры"] if has_registered else []
+        )
 
 
 @pytest.mark.asyncio

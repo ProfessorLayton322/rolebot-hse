@@ -406,15 +406,21 @@ def text_field_retry(user: User, message: InboundMessage, value: str) -> BotResp
 
 
 def main_buttons(has_admin_access: bool, *, has_registrations: bool, has_available_games: bool) -> list[Button]:
-    labels = [PROFILE]
+    buttons = [Button(label=PROFILE, value=PROFILE)]
     if has_available_games:
-        labels.append(ENLIST)
-    labels.append(CONFIRM)
+        buttons.append(Button(label=ENLIST, value=ENLIST))
+    buttons.append(Button(label=CONFIRM, value=CONFIRM))
     if has_registrations:
-        labels.extend([GAME_WISHES, CANCEL, MY_GAMES])
+        buttons.extend(
+            [
+                Button(label=GAME_WISHES, value=GAME_WISHES),
+                Button(label=CANCEL, value=CANCEL),
+                Button(label=f"🎭 {MY_GAMES}", value=MY_GAMES),
+            ]
+        )
     if has_admin_access:
-        labels.append(ADMIN)
-    return [Button(label=label, value=label) for label in labels]
+        buttons.append(Button(label=ADMIN, value=ADMIN))
+    return buttons
 
 
 def event_table_links(event: Event) -> str:
