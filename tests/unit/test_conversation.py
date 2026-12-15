@@ -3477,7 +3477,7 @@ async def test_created_game_confirmation_includes_all_table_links(disk_store: Me
     assert prompt.text == "Введите название игры:"
     amount_prompt = await engine.handle(inbound(2, "Бал в зимнем дворце"))
     assert "DD.MM.YY" in amount_prompt.text
-    assert amount_prompt.buttons == [Button(label="Следующая суббота", value="admin:date:next-saturday")]
+    assert amount_prompt.buttons[0] == Button(label="Следующая суббота", value="admin:date:next-saturday")
     invalid_date = await engine.handle(inbound(3, "31.02.26"))
     assert "Некорректная дата" in invalid_date.text
     assert invalid_date.buttons == amount_prompt.buttons
@@ -3588,6 +3588,89 @@ async def test_admin_can_choose_next_saturday_as_game_date(
     assert close_prompt.text.startswith("Хотите ли вы запланировать закрытие игры?")
     assert amount_prompt.text == "Введите количество игроков (от 1 до 10000):"
     assert creator.dialog_context["game_date"] == next_saturday.isoformat()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", [Platform.TELEGRAM, Platform.VK])
+@pytest.mark.parametrize(
+    ("now", "registration_open_at"),
+    [
+        (datetime(2026, 9, 29, 8, tzinfo=UTC), datetime(2026, 10, 2, 18, tzinfo=MOSCOW_TIMEZONE)),
+        (datetime(2026, 10, 2, 22, tzinfo=UTC), None),
+    ],
+)
+async def test_standard_game_shortcut_creates_the_displayed_saturday_with_a_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+    disk_store: MemoryDiskStore,
+    event: Event,
+    platform: Platform,
+    now: datetime,
+    registration_open_at: datetime | None,
+) -> None:
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr("larp_bot.application.deadlines.datetime", FixedTime)
+    monkeypatch.setattr("larp_bot.application.conversation_admin_creation.datetime", FixedTime)
+    engine, users, _, _ = await engine_setup(disk_store, event, admin=True, vk_admin_ids={1})
+    if platform is Platform.VK:
+        await users.save(VkUser(vk_id=1))
+    identity = BotIdentity(platform=platform, platform_user_id=1)
+
+    async def receive(update: int, value: str, *, callback: bool = False) -> BotResponse:
+        message = inbound(update, value, callback=callback).model_copy(update={"identity": identity})
+        return await engine.handle(message)
+
+    async def click(update: int, response: BotResponse, index: int) -> BotResponse:
+        if platform is Platform.VK:
+            keyboard = vk_keyboard(response.buttons)
+            assert keyboard is not None
+            action = json.loads(keyboard)["buttons"][index][0]["action"]
+            assert action["label"] == response.buttons[index].label
+            return await engine.handle(
+                parse_vk_event(
+                    {
+                        "event_id": str(update),
+                        "object": {"from_id": 1, "text": action["label"], "payload": action["payload"]},
+                    }
+                )
+            )
+        inline = telegram_inline_payload(response, 1)
+        deferred = CloudflareTelegramEgress._message_payload(1, response.text, response.buttons)
+        assert deferred["reply_markup"] == inline["reply_markup"]
+        callbacks = [row[0]["callback_data"] for row in inline["reply_markup"]["inline_keyboard"]]
+        assert all(1 <= len(value.encode("utf-8")) <= 64 for value in callbacks)
+        return await receive(update, decode_callback(callbacks[index]), callback=True)
+
+    await receive(1, "➕ Создать игру")
+    date_prompt = await receive(2, "Кабинетка Ёлка")
+    assert date_prompt.buttons[1].label.endswith(" на 10.10.26")
+    retry = await receive(3, "create:standard-date:2026-10-03", callback=True)
+    assert "введите дату игры ещё раз" in retry.text
+    assert retry.buttons == date_prompt.buttons
+    question = await click(4, retry, 1)
+    assert "Добавить дополнительный вопрос" in question.text
+    await receive(5, "rq:create:no", callback=True)
+    await receive(6, "25")
+    preview = await receive(7, "create:master-self", callback=True)
+    assert "Кабинетка Ёлка" in preview.text and "10.10.26" in preview.text
+    assert ("сразу после создания" in preview.text) is (registration_open_at is None)
+    assert "06.10.26 18:00" in preview.text
+    assert "08.10.26 19:00" in preview.text
+    assert "11.10.26 03:00" in preview.text
+    assert len(await engine.events.list_page(limit=10)) == 1
+    await click(8, preview, 0)
+
+    created = next(row for row in await engine.events.list_page(limit=10) if row.name == "Кабинетка Ёлка")
+    assert created.game_date == date(2026, 10, 10)
+    assert created.player_amount == 25
+    assert created.registration_open_at == registration_open_at
+    assert created.confirmation_open_at == datetime(2026, 10, 6, 18, tzinfo=MOSCOW_TIMEZONE)
+    assert created.confirmation_deadline == datetime(2026, 10, 8, 19, tzinfo=MOSCOW_TIMEZONE)
+    assert created.scheduled_close_at == datetime(2026, 10, 11, 3, tzinfo=MOSCOW_TIMEZONE)
+    assert await engine.events.list_leaders(created.event_id) == [identity]
 
 
 @pytest.mark.asyncio
