@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from larp_bot.domain.models import (
     BotIdentity,
@@ -21,6 +21,7 @@ from larp_bot.domain.models import (
 from .conversation_context import ConversationContext
 from .conversation_support import (
     BACK,
+    CANCEL_DIALOG,
     CREATE_AS_MASTER,
     CREATE_WITH_OTHER_MASTER,
     CREATE_WITHOUT_MASTER,
@@ -32,6 +33,7 @@ from .conversation_support import (
     SCHEDULED_DEADLINE_THURSDAY,
     SCHEDULED_TIME_INVALID,
     STATUS_REGISTRATION,
+    _game_date_response,
     _pagination_buttons,
     _registration_schedule_response,
     _scheduled_confirmation_deadline_response,
@@ -44,6 +46,7 @@ from .deadlines import (
     MOSCOW_TIMEZONE,
     closest_friday_18,
     format_confirmation_deadline,
+    next_night_03,
     parse_confirmation_deadline,
     parse_scheduled_action_time,
     thursday_before_game_19,
@@ -83,11 +86,51 @@ class AdministrationCreationMixin(ConversationContext):
             user.dialog_context.pop("master_user_id", None)
             user.dialog_context["assign_master_later"] = True
         user.dialog_state = "ADMIN_CREATE_SCHEDULE_CHOICE"
+        if user.dialog_context.get("standard_schedule"):
+            return self._standard_game_schedule_prompt(user)
         return BotResponse(
             text=SCHEDULE_REGISTRATION_QUESTION,
             buttons=[
                 Button(label="Да", value="create:schedule:yes"),
                 Button(label="Нет", value="create:schedule:no"),
+            ],
+        )
+
+    @staticmethod
+    def _standard_game_schedule_prompt(user: User) -> BotResponse:
+        context = user.dialog_context
+        game_date = date.fromisoformat(str(context["game_date"]))
+        confirmation_open_at = tuesday_before_game_18(game_date)
+        deadline = thursday_before_game_19(game_date)
+        closes_at = next_night_03(game_date)
+        registration_open_at = confirmation_open_at - timedelta(days=4)
+        now = datetime.now(MOSCOW_TIMEZONE)
+        if confirmation_open_at <= now:
+            user.dialog_state = "ADMIN_CREATE_DATE"
+            user.dialog_context = {"event_name": context["event_name"]}
+            response = _game_date_response(user)
+            response.text = f"Время открытия подтверждения по шаблону уже прошло.\n\n{response.text}"
+            return response
+        registration = "сразу после создания"
+        if registration_open_at > now:
+            context["registration_open_at"] = registration_open_at.isoformat()
+            registration = f"{format_confirmation_deadline(registration_open_at)} (МСК)"
+        else:
+            context.pop("registration_open_at", None)
+        context["confirmation_open_at"] = confirmation_open_at.isoformat()
+        context["confirmation_deadline"] = deadline.isoformat()
+        context["scheduled_close_at"] = closes_at.isoformat()
+        return BotResponse(
+            text=(
+                f"Расписание игры {event_reference(str(context['event_name']), game_date)}\n\n"
+                f"Открытие регистрации: {registration}.\n"
+                f"Открытие подтверждения: {format_confirmation_deadline(confirmation_open_at)} (МСК).\n"
+                f"Дедлайн подтверждения: {format_confirmation_deadline(deadline)} (МСК).\n"
+                f"Закрытие игры: {format_confirmation_deadline(closes_at)} (МСК)."
+            ),
+            buttons=[
+                Button(label="Создать игру", value="create:standard:confirm"),
+                Button(label=CANCEL_DIALOG, value=CANCEL_DIALOG),
             ],
         )
 
@@ -330,6 +373,11 @@ class AdministrationCreationMixin(ConversationContext):
         if not await self._has_admin_access(user):
             await self._clear(user)
             return BotResponse(text="Недостаточно прав.")
+        if user.dialog_context.get("standard_schedule"):
+            response = self._standard_game_schedule_prompt(user)
+            if value == "create:standard:confirm" and user.dialog_state == "ADMIN_CREATE_SCHEDULE_CHOICE":
+                return await self._create_game(user, message)
+            return response
         if user.dialog_state == "ADMIN_CREATE_SCHEDULE_CHOICE":
             if value == "create:schedule:yes":
                 user.dialog_state = "ADMIN_CREATE_SCHEDULE_TIME"

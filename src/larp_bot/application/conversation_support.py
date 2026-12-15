@@ -34,6 +34,7 @@ from .deadlines import (
     NEXT_SATURDAY,
     THURSDAY_BEFORE_GAME_19,
     TUESDAY_BEFORE_GAME_18,
+    next_saturday_game_date,
 )
 from .navigation import ADMIN_MENU, MAIN_MENU, MAIN_MENU_LABEL
 from .services import (
@@ -126,6 +127,7 @@ CREATE_WITH_OTHER_MASTER = "Выбрать другого мастера"
 CREATE_WITHOUT_MASTER = "Назначить позже"
 SCHEDULE_REGISTRATION_QUESTION = "Хотите ли вы запланировать отложенное открытие игры?"
 SCHEDULED_DEADLINE_THURSDAY = "confirm:thursday"
+STANDARD_GAME_DATE = "create:standard-date"
 SCHEDULE_CONFIRMATION_QUESTION = "Хотите ли вы запланировать открытие подтверждения участия?"
 SCHEDULE_CLOSE_QUESTION = (
     "Хотите ли вы запланировать закрытие игры? Игра будет закрыта для регистрации, добавлена в статистику "
@@ -251,7 +253,9 @@ TEXT_DIALOG_FIELDS = {
     "ADMIN_QUESTION_CREATE_CAPACITY": TextDialogField("количество мест для ответа"),
     "ADMIN_QUESTION_EDIT_VALUE": TextDialogField("текст вопроса", ("ag:edit:{event_id}",)),
     "ADMIN_CREATE_NAME": TextDialogField("название игры"),
-    "ADMIN_CREATE_DATE": TextDialogField("дату игры", ("admin:date:next-saturday",)),
+    "ADMIN_CREATE_DATE": TextDialogField(
+        "дату игры", ("admin:date:next-saturday", f"{STANDARD_GAME_DATE}:{{standard_game_date}}")
+    ),
     "ADMIN_CREATE_CLOSE_TIME": TextDialogField(
         "время закрытия игры", ("create:close:next-night", "create:close:cancel")
     ),
@@ -396,7 +400,13 @@ def text_field_retry(user: User, message: InboundMessage, value: str) -> BotResp
     if message.callback is None and _BUTTON_PAYLOAD.fullmatch(value) is None:
         return None
 
-    allowed_values = {action.format(event_id=user.dialog_context.get("event_id")) for action in field.button_values}
+    allowed_values = {
+        action.format(
+            event_id=user.dialog_context.get("event_id"),
+            standard_game_date=user.dialog_context.get("standard_game_date"),
+        )
+        for action in field.button_values
+    }
     buttons = [button for button in user.last_bot_buttons if button.value in allowed_values]
     if message.callback is not None and any(button.value == value for button in buttons):
         return None
@@ -652,11 +662,21 @@ def _confirmation_deadline_response(event_id: str, *, invalid: bool = False) -> 
     )
 
 
-def _game_date_response(*, invalid: bool = False) -> BotResponse:
+def _game_date_response(user: User, *, invalid: bool = False) -> BotResponse:
+    if "standard_game_date" not in user.dialog_context:
+        user.dialog_context["standard_game_date"] = next_saturday_game_date().isoformat()
+    standard_date = date.fromisoformat(str(user.dialog_context["standard_game_date"]))
+    standard_label = "Кабинетка по шаблону" if isinstance(user, VkUser) else "Запланировать стандартную кабинетку"
     prefix = "Некорректная дата. Попробуйте ещё раз.\n\n" if invalid else ""
     return BotResponse(
         text=f"{prefix}Введите дату игры строго в формате DD.MM.YY или нажмите «{NEXT_SATURDAY}».",
-        buttons=[Button(label=NEXT_SATURDAY, value="admin:date:next-saturday")],
+        buttons=[
+            Button(label=NEXT_SATURDAY, value="admin:date:next-saturday"),
+            Button(
+                label=f"{standard_label} на {format_game_date(standard_date)}",
+                value=f"{STANDARD_GAME_DATE}:{standard_date.isoformat()}",
+            ),
+        ],
     )
 
 

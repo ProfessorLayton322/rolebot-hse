@@ -37,6 +37,7 @@ from .conversation_support import (
     SCHEDULED_DEADLINE_THURSDAY,
     SCHEDULED_TIME_INVALID,
     SEND_CONFIRMED_LINK,
+    STANDARD_GAME_DATE,
     STATUS_CONFIRMATION,
     _admin_status_response,
     _confirmation_deadline_management_prompt,
@@ -546,15 +547,20 @@ class AdministrationDialogMixin(ConversationContext):
                 return BotResponse(text="Название игры не должно превышать 200 символов. Введите название игры:")
             user.dialog_state = "ADMIN_CREATE_DATE"
             user.dialog_context = {"event_name": clean_name}
-            return _game_date_response()
+            return _game_date_response(user)
         if user.dialog_state == "ADMIN_CREATE_DATE":
+            standard_date = user.dialog_context.get("standard_game_date")
+            if standard_date is not None and value == f"{STANDARD_GAME_DATE}:{standard_date}":
+                user.dialog_context["game_date"] = standard_date
+                user.dialog_context["standard_schedule"] = True
+                return self._creation_question_prompt(user)
             if value == "admin:date:next-saturday":
                 game_date = next_saturday_game_date()
             else:
                 try:
                     game_date = parse_game_date(value)
                 except ValueError:
-                    return _game_date_response(invalid=True)
+                    return _game_date_response(user, invalid=True)
             user.dialog_state = "ADMIN_CREATE_CLOSE_TIME"
             user.dialog_context["game_date"] = game_date.isoformat()
             return _scheduled_close_response()
