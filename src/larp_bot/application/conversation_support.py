@@ -32,6 +32,7 @@ from .deadlines import (
     NEAREST_THURSDAY,
     NEXT_NIGHT_03,
     NEXT_SATURDAY,
+    THURSDAY_BEFORE_GAME_19,
     TUESDAY_BEFORE_GAME_18,
 )
 from .navigation import ADMIN_MENU, MAIN_MENU, MAIN_MENU_LABEL
@@ -124,6 +125,7 @@ CREATE_AS_MASTER = "Назначить себя"
 CREATE_WITH_OTHER_MASTER = "Выбрать другого мастера"
 CREATE_WITHOUT_MASTER = "Назначить позже"
 SCHEDULE_REGISTRATION_QUESTION = "Хотите ли вы запланировать отложенное открытие игры?"
+SCHEDULED_DEADLINE_THURSDAY = "confirm:thursday"
 SCHEDULE_CONFIRMATION_QUESTION = "Хотите ли вы запланировать открытие подтверждения участия?"
 SCHEDULE_CLOSE_QUESTION = (
     "Хотите ли вы запланировать закрытие игры? Игра будет закрыта для регистрации, добавлена в статистику "
@@ -261,7 +263,9 @@ TEXT_DIALOG_FIELDS = {
     "ADMIN_CREATE_CONFIRMATION_SCHEDULE_TIME": TextDialogField(
         "время открытия подтверждения", ("create:confirmation:tuesday", "create:confirmation:no")
     ),
-    "ADMIN_CREATE_CONFIRMATION_DEADLINE": TextDialogField("дедлайн подтверждения", ("create:confirmation:no",)),
+    "ADMIN_CREATE_CONFIRMATION_DEADLINE": TextDialogField(
+        "дедлайн подтверждения", (SCHEDULED_DEADLINE_THURSDAY, "create:confirmation:no")
+    ),
     "ADMIN_SCHEDULE_REGISTRATION_TIME": TextDialogField(
         "время открытия регистрации", ("ag:schedule-clear-registration:{event_id}", "ag:schedule:{event_id}")
     ),
@@ -273,7 +277,9 @@ TEXT_DIALOG_FIELDS = {
             "ag:schedule:{event_id}",
         ),
     ),
-    "ADMIN_SCHEDULE_CONFIRMATION_DEADLINE": TextDialogField("дедлайн подтверждения", ("ag:schedule:{event_id}",)),
+    "ADMIN_SCHEDULE_CONFIRMATION_DEADLINE": TextDialogField(
+        "дедлайн подтверждения", (f"{SCHEDULED_DEADLINE_THURSDAY}:{{event_id}}", "ag:schedule:{event_id}")
+    ),
     "ADMIN_SCHEDULE_CLOSE_TIME": TextDialogField(
         "время закрытия игры",
         ("ag:schedule-close-next-night:{event_id}", "ag:schedule-clear-close:{event_id}", "ag:schedule:{event_id}"),
@@ -754,15 +760,26 @@ def _scheduled_confirmation_time_response(
 def _scheduled_confirmation_deadline_response(
     *,
     back: Button,
+    thursday_value: str | None = SCHEDULED_DEADLINE_THURSDAY,
     invalid: str = "",
 ) -> BotResponse:
     prefix = f"{invalid}\n\n" if invalid else ""
+    buttons = [] if thursday_value is None else [Button(label=THURSDAY_BEFORE_GAME_19, value=thursday_value)]
+    buttons.append(back)
     return BotResponse(
         text=(
             f"{prefix}Введите дедлайн подтверждения строго в формате DD.MM.YY HH:MM. "
             "Он должен быть позже открытия подтверждения. Время указывается по Москве."
         ),
-        buttons=[back],
+        buttons=buttons,
+    )
+
+
+def _confirmation_deadline_management_prompt(event: Event, *, invalid: str = "") -> BotResponse:
+    return _scheduled_confirmation_deadline_response(
+        back=Button(label=BACK, value=f"ag:schedule:{event.event_id}"),
+        thursday_value=(f"{SCHEDULED_DEADLINE_THURSDAY}:{event.event_id}" if event.game_date is not None else None),
+        invalid=invalid,
     )
 
 

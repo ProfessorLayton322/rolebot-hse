@@ -3646,7 +3646,7 @@ async def test_creator_can_schedule_confirmation_opening_and_deadline(
 
     await engine.handle(inbound(1, "➕ Создать игру"))
     await engine.handle(inbound(2, "Игра с расписанием"))
-    await engine.handle(inbound(3, "15.11.40"))
+    await engine.handle(inbound(3, "17.11.40"))
     await engine.handle(inbound(4, "create:close:next-night", callback=True))
     await engine.handle(inbound(401, "rq:create:no", callback=True))
     await engine.handle(inbound(5, "20"))
@@ -3667,19 +3667,21 @@ async def test_creator_can_schedule_confirmation_opening_and_deadline(
     assert "строго после регистрации" in too_early.text
     deadline_prompt = await engine.handle(inbound(10, opening_prompt.buttons[0].value, callback=True))
     assert "дедлайн подтверждения" in deadline_prompt.text
+    thursday_button = next(button for button in deadline_prompt.buttons if button.label == "Четверг перед игрой 19:00")
     invalid_deadline = await engine.handle(inbound(11, "13.11.40 18:00"))
     assert "строго позже открытия" in invalid_deadline.text
-    response = await engine.handle(inbound(12, "14.11.40 19:00"))
+    assert thursday_button in invalid_deadline.buttons
+    response = await engine.handle(inbound(12, thursday_button.value, callback=True))
 
     created = next(
         candidate for candidate in await engine.events.list_page(limit=10) if candidate.name == "Игра с расписанием"
     )
     assert created.registration_open_at == datetime(2040, 10, 1, 18, tzinfo=MOSCOW_TIMEZONE)
     assert created.confirmation_open_at == datetime(2040, 11, 13, 18, tzinfo=MOSCOW_TIMEZONE)
-    assert created.confirmation_deadline == datetime(2040, 11, 14, 19, tzinfo=MOSCOW_TIMEZONE)
-    assert created.scheduled_close_at == datetime(2040, 11, 16, 3, tzinfo=MOSCOW_TIMEZONE)
+    assert created.confirmation_deadline == datetime(2040, 11, 15, 19, tzinfo=MOSCOW_TIMEZONE)
+    assert created.scheduled_close_at == datetime(2040, 11, 18, 3, tzinfo=MOSCOW_TIMEZONE)
     assert "Открытие подтверждения участия запланировано на 13.11.40 18:00 (МСК)" in response.text
-    assert "Дедлайн: 14.11.40 19:00 (МСК)" in response.text
+    assert "Дедлайн: 15.11.40 19:00 (МСК)" in response.text
 
 
 @pytest.mark.asyncio

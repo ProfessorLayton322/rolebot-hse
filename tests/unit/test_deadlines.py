@@ -13,6 +13,7 @@ from larp_bot.application.deadlines import (
     next_saturday_game_date,
     parse_confirmation_deadline,
     parse_scheduled_action_time,
+    thursday_before_game_19,
     tuesday_before_game_18,
 )
 
@@ -85,3 +86,9 @@ def test_tuesday_before_game_is_always_strictly_before_game(
     expected: datetime,
 ) -> None:
     assert tuesday_before_game_18(game_date) == expected
+
+
+def test_thursday_before_game_is_strictly_before_game() -> None:
+    expected = datetime(2026, 10, 1, 19, tzinfo=MOSCOW_TIMEZONE)
+    assert thursday_before_game_19(date(2026, 10, 3)) == expected
+    assert thursday_before_game_19(date(2026, 10, 8)) == expected

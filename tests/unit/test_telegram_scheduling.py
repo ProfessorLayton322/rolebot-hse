@@ -75,13 +75,18 @@ async def test_confirmation_schedule_with_real_uuid_has_deliverable_replies(
         else:
             deadline = await engine.handle(inbound(2, "29.09.26 18:00"))
         assert "Введите дедлайн подтверждения" in deadline.text
-        await deliver(deadline)
-        saved = await engine.handle(inbound(3, "02.10.26 18:00"))
+        assert deadline.buttons[0].label == "Четверг перед игрой 19:00"
+        deadline_callbacks = await deliver(deadline)
+        stale = await click(20, "confirm:thursday:419fb655-0246-4c38-81d6-9a0b8c1b338e")
+        assert "введите дедлайн подтверждения ещё раз" in stale.text
+        assert await deliver(stale) == deadline_callbacks
+        saved = await click(3, deadline_callbacks[0])
         assert "дедлайн сохранены" in saved.text
         await deliver(saved)
         stored = await engine.events.get(scheduled.event_id)
         assert stored is not None
         assert stored.confirmation_open_at == datetime(2026, 9, 29, 18, tzinfo=MOSCOW_TIMEZONE)
+        assert stored.confirmation_deadline == datetime(2026, 10, 1, 19, tzinfo=MOSCOW_TIMEZONE)
 
         prompt = await engine.handle(inbound(4, f"ag:schedule-confirmation:{scheduled.event_id}", callback=True))
         callbacks = await deliver(prompt)
@@ -97,3 +102,12 @@ async def test_confirmation_schedule_with_real_uuid_has_deliverable_replies(
         cleared_registration = await click(8, callbacks[0])
         assert "регистрация открыта" in cleared_registration.text
         await deliver(cleared_registration)
+
+        await engine.handle(inbound(9, f"ag:schedule-confirmation:{scheduled.event_id}", callback=True))
+        late_opening = await engine.handle(inbound(10, "01.10.26 20:00"))
+        callbacks = await deliver(late_opening)
+        too_early = await click(11, callbacks[0])
+        assert "Дедлайн должен быть строго позже открытия подтверждения" in too_early.text
+        assert await deliver(too_early) == callbacks
+        manual = await engine.handle(inbound(12, "02.10.26 18:00"))
+        assert "дедлайн сохранены" in manual.text

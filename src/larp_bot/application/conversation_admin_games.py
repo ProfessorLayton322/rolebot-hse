@@ -76,10 +76,10 @@ from .conversation_support import (
     STATS_LINKS,
     UNARCHIVE_GAME,
     _admin_status_response,
+    _confirmation_deadline_management_prompt,
     _confirmed_notification_preview,
     _confirmed_notification_prompt,
     _scheduled_close_response,
-    _scheduled_confirmation_deadline_response,
     _scheduled_confirmation_time_response,
     edit_game_button,
     event_table_links,
@@ -501,9 +501,7 @@ class AdministrationGamesMixin(ConversationContext):
                 else:
                     user.dialog_context["confirmation_open_at"] = opens_at.isoformat()
                     user.dialog_state = "ADMIN_SCHEDULE_CONFIRMATION_DEADLINE"
-                    return _scheduled_confirmation_deadline_response(
-                        back=Button(label=BACK, value=f"ag:schedule:{event.event_id}")
-                    )
+                    return _confirmation_deadline_management_prompt(event)
                 user.dialog_state = "ADMIN_SCHEDULE_CONFIRMATION_TIME"
                 return self._confirmation_management_prompt(event, invalid=invalid)
             if action == "schedule-close":
