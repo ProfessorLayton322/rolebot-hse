@@ -11,6 +11,7 @@ from larp_bot.domain.models import (
     Button,
     DailyPassRefreshPayload,
     Operation,
+    OrderedRegistrationCommand,
     Platform,
     UnreachableRecipient,
     event_reference,
@@ -50,8 +51,7 @@ class OrderedWorker:
         self.scheduled_game_closing = scheduled_game_closing
         self.administration = administration
 
-    async def _deliver_once(self, envelope: QueueEnvelope, text: str, buttons: Sequence[Button]) -> None:
-        command = envelope.command
+    async def _deliver_once(self, command: OrderedRegistrationCommand, text: str, buttons: Sequence[Button]) -> None:
         if command.platform is Platform.SYSTEM or command.platform_user_id <= 0:
             return
         user = await self.users.get(command.platform, command.platform_user_id)
@@ -86,6 +86,21 @@ class OrderedWorker:
             command.operation_id,
             buttons,
         )
+
+    async def _notify_confirmed(
+        self,
+        command: OrderedRegistrationCommand,
+        text: str,
+        buttons: Sequence[Button],
+        replaced_event_id: str | None,
+    ) -> None:
+        assert self.notifications is not None
+        await self.notifications.notify_confirming_participant(command, text, buttons)
+        if replaced_event_id is not None:
+            await self.notifications.kick_cancelled_participant(command, event_id=replaced_event_id, confirmed=True)
+            await self.notifications.notify_reserve_promotion(command, event_id=replaced_event_id)
+            await self.notifications.notify_confirmed_link_promotion(command, event_id=replaced_event_id)
+            await self.notifications.notify_masters_of_replaced_participation(command, event_id=replaced_event_id)
 
     async def run(self) -> int:
         pending_receipts: set[str] = set()
@@ -135,6 +150,8 @@ class OrderedWorker:
                     Operation.UPDATE_PROFILE,
                 }
                 buttons: Sequence[Button] = command.reply_context.buttons
+                participant_confirmation = None
+                pass_review_player_command = None
                 try:
                     try:
                         if command.operation is Operation.SYNC_PROFILE:
@@ -213,6 +230,23 @@ class OrderedWorker:
                             notifications_enabled = result.notifications_enabled
                             if result.buttons is not None:
                                 buttons = result.buttons
+                            pass_review_player_command = result.pass_review_player_command
+                            if command.operation is Operation.CONFIRM and not result.pass_review_pending:
+                                participant_confirmation = command
+                            elif pass_review_player_command is not None:
+                                if pass_review_player_command.operation is Operation.CONFIRM:
+                                    participant_confirmation = pass_review_player_command
+                                else:
+                                    await self._deliver_once(
+                                        pass_review_player_command,
+                                        result.pass_review_player_text,
+                                        pass_review_player_command.reply_context.buttons,
+                                    )
+                                    if self.notifications is not None:
+                                        await self.notifications.notify_reserve_promotion(pass_review_player_command)
+                                        await self.notifications.notify_confirmed_link_promotion(
+                                            pass_review_player_command
+                                        )
                         # ENLIST position and CONFIRM roster membership are decided only
                         # after their ordered writes; ignore text embedded by gateways
                         # from an older rollout.
@@ -228,35 +262,21 @@ class OrderedWorker:
                             if self.notifications is None:
                                 raise RuntimeError("confirmation notification service is not configured")
                             await self.notifications.notify(command)
-                        elif (
-                            notifications_enabled
-                            and command.operation is Operation.CONFIRM
-                            and self.notifications is not None
-                        ):
-                            await self.notifications.notify_confirming_participant(
-                                command,
-                                text,
-                                command.reply_context.buttons,
-                            )
-                            if result.replaced_event_id is not None:
-                                await self.notifications.kick_cancelled_participant(
-                                    command,
-                                    event_id=result.replaced_event_id,
-                                    confirmed=True,
+                        elif notifications_enabled and participant_confirmation is not None:
+                            confirmation_text = result.pass_review_player_text if pass_review_player_command else text
+                            confirmation_buttons = participant_confirmation.reply_context.buttons
+                            if self.notifications is not None:
+                                await self._notify_confirmed(
+                                    participant_confirmation,
+                                    confirmation_text,
+                                    confirmation_buttons,
+                                    result.replaced_event_id,
                                 )
-                                await self.notifications.notify_reserve_promotion(
-                                    command,
-                                    event_id=result.replaced_event_id,
+                                command_response_delivered = pass_review_player_command is None
+                            elif pass_review_player_command is not None:
+                                await self._deliver_once(
+                                    participant_confirmation, confirmation_text, confirmation_buttons
                                 )
-                                await self.notifications.notify_confirmed_link_promotion(
-                                    command,
-                                    event_id=result.replaced_event_id,
-                                )
-                                await self.notifications.notify_masters_of_replaced_participation(
-                                    command,
-                                    event_id=result.replaced_event_id,
-                                )
-                            command_response_delivered = True
                         elif notifications_enabled and command.operation in {
                             Operation.CANCEL,
                             Operation.UPDATE_ANSWER,
@@ -294,7 +314,7 @@ class OrderedWorker:
                             and self.notifications is not None
                         ):
                             if not command_response_delivered:
-                                await self._deliver_once(raw, text, buttons)
+                                await self._deliver_once(command, text, buttons)
                                 command_response_delivered = True
                             await self.notifications.notify_masters_of_participation(command)
                     except DomainError as exc:
@@ -307,7 +327,7 @@ class OrderedWorker:
                         Operation.CLOSE_EVENT,
                     }
                     if (notifications_enabled or status_request) and not command_response_delivered:
-                        await self._deliver_once(raw, text, buttons)
+                        await self._deliver_once(command, text, buttons)
                     await self.consumer.delete(raw.receipt_handle)
                     pending_receipts.discard(raw.receipt_handle)
                 except Exception as exc:

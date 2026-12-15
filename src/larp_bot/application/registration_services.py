@@ -26,6 +26,7 @@ from larp_bot.domain.models import (
     Operation,
     OrderedRegistrationCommand,
     PassDetails,
+    PassReviewDecisionPayload,
     Platform,
     PlayerAmountPayload,
     ProfileSyncPayload,
@@ -1006,6 +1007,7 @@ class RegistrationService:
         | QuestionPayload
         | CoPlayerWishPayload
         | CharacterWishPayload
+        | PassReviewDecisionPayload
         | ConfirmationDeadlinePayload
         | NotificationPayload
         | EventDetailsPayload
@@ -1044,7 +1046,21 @@ class RegistrationService:
             Operation.REMOVE_PARTICIPANT,
             Operation.PROMOTE_RESERVE_PARTICIPANT,
         }
-        if operation in targeted_administrative_operations:
+        identity_group = None
+        if operation is Operation.DECIDE_PASS_REVIEW:
+            assert isinstance(payload, PassReviewDecisionPayload)
+            identities = await self._identities(platform, user_id)
+            leaders = await self.events.list_leaders(event_id)
+            if not any(identity in leaders for identity in identities):
+                raise OperationNotAllowed("Решение может принять только мастер этой игры.")
+            for row in await self.catalog.registrations.list_for_event(event_id):
+                if row.pass_review is not None and row.pass_review.request_id == payload.request_id:
+                    participant = row.participant_key
+                    identity_group = row.pass_review.identity_group
+                    break
+            else:
+                raise OperationNotAllowed("Эта заявка больше не ожидает решения.")
+        elif operation in targeted_administrative_operations:
             if target_participant_key is None:
                 raise ValueError(f"{operation} requires a target participant")
             participant = target_participant_key
@@ -1061,7 +1077,6 @@ class RegistrationService:
                 )
         else:
             participant = None
-        identity_group = None
         if operation is Operation.CONFIRM:
             identities = identities or await self._identities(platform, user_id)
             identity_group = ":".join(

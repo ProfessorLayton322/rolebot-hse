@@ -14,6 +14,7 @@ from larp_bot.domain.models import (
     CharacterWishPayload,
     ConfirmationDeadlinePayload,
     CoPlayerWishPayload,
+    EmptyPayload,
     EnlistPayload,
     Event,
     EventDetailsPayload,
@@ -21,10 +22,13 @@ from larp_bot.domain.models import (
     NotificationPayload,
     Operation,
     OrderedRegistrationCommand,
+    PassReview,
+    PassReviewDecisionPayload,
     Platform,
     PlayerAmountPayload,
     QuestionPayload,
     Registration,
+    ReplyContext,
     TelegramUser,
     event_reference,
     surname_and_name,
@@ -40,8 +44,8 @@ from larp_bot.domain.security import participant_key
 
 from .confirmation_openings import ScheduledConfirmationOpeningDispatcher
 from .deadlines import MOSCOW_TIMEZONE
-from .identity import identities_for_local_user
-from .navigation import confirmation_button
+from .identity import global_users, identities_for_local_user, local_identity
+from .navigation import cancellation_button, confirmation_button, main_menu_button
 from .notification_helpers import (
     _active_main_roster,
 )
@@ -54,6 +58,7 @@ from .notification_services import (
 from .ports import (
     AdminConfigProvider,
     EventRepository,
+    PassReviewRegistrationRepository,
     QuestionEventRepository,
     QuestionRegistrationRepository,
     UserRepository,
@@ -260,7 +265,73 @@ class OrderedMutationService:
         await self._record_reserve_promotion(event, command, registration, active)
         await self._record_confirmed_link_promotion(event, command, registration, active)
 
-    async def apply(self, command: OrderedRegistrationCommand) -> MutationResult:
+    async def _needs_pass(self, command: OrderedRegistrationCommand) -> bool:
+        if self.users is None:
+            return False
+        player = await self.users.get(command.platform, command.platform_user_id)
+        if player is None:
+            return False
+        profiles = await global_users(self.users, player)
+        current = max(
+            profiles,
+            key=lambda profile: (
+                profile.updated_at,
+                local_identity(profile).platform,
+                local_identity(profile).platform_user_id,
+            ),
+        )
+        return current.needs_pass is True
+
+    async def _decide_pass_review(self, event: Event, command: OrderedRegistrationCommand) -> MutationResult:
+        assert isinstance(command.payload, PassReviewDecisionPayload)
+        identities = await identities_for_local_user(self.users, command.platform, command.platform_user_id)
+        leaders = await self.events.list_leaders(event.event_id)
+        if not any(identity in leaders for identity in identities):
+            raise OperationNotAllowed("Решение может принять только мастер этой игры.")
+
+        row = await self.catalog.registrations.get(event.event_id, command.participant_key or "")
+        review = row.pass_review if row is not None else None
+        if row is None or review is None or review.request_id != command.payload.request_id:
+            raise OperationNotAllowed("Эта заявка больше не ожидает решения.")
+        if row.attendance_status is not AttendanceStatus.WAITING and row.last_operation_id != command.operation_id:
+            outcome = (
+                "Игрок уже допущен к игре."
+                if row.attendance_status is AttendanceStatus.CONFIRMED
+                else "Игрок уже исключён из игры."
+            )
+            return MutationResult(outcome)
+
+        admit = command.payload.admit
+        player_command = OrderedRegistrationCommand(
+            operation_id=command.operation_id,
+            event_id=event.event_id,
+            operation=Operation.CONFIRM if admit else Operation.CANCEL,
+            platform=review.player.platform,
+            platform_user_id=review.player.platform_user_id,
+            participant_key=row.participant_key,
+            identity_group=review.identity_group,
+            payload=(
+                CharacterWishPayload(character_wish=row.character_wish, replaced_event_id=review.replaced_event_id)
+                if admit
+                else EmptyPayload()
+            ),
+            reply_context=ReplyContext(
+                buttons=[cancellation_button(event.event_id), main_menu_button()] if admit else [main_menu_button()]
+            ),
+        )
+        result = await self.apply(player_command, pass_review=review)
+        return MutationResult(
+            "Игрок допущен к игре." if admit else "Игрок исключён из игры.",
+            replaced_event_id=result.replaced_event_id,
+            pass_review_player_command=player_command,
+            pass_review_player_text=(
+                result.text if admit else f"Вы не записаны на игру {event_reference(event.name, event.game_date)}."
+            ),
+        )
+
+    async def apply(
+        self, command: OrderedRegistrationCommand, *, pass_review: PassReview | None = None
+    ) -> MutationResult:
         event = await self.events.get(command.event_id)
         if event is None:
             if command.operation in {Operation.ARCHIVE_EVENT, Operation.DELETE_EVENT}:
@@ -334,6 +405,9 @@ class OrderedMutationService:
             }:
                 raise OperationNotAllowed("Игра больше не активна; запись и изменение данных недоступны.")
             raise OperationNotAllowed("Игра уже архивирована")
+
+        if command.operation is Operation.DECIDE_PASS_REVIEW:
+            return await self._decide_pass_review(event, command)
 
         administrative_operations = {
             Operation.OPEN_REGISTRATION,
@@ -782,6 +856,35 @@ class OrderedMutationService:
                 registration.last_operation_id == command.operation_id
                 and registration.attendance_status is AttendanceStatus.CONFIRMED
             )
+            if pass_review is None and registration.attendance_status is AttendanceStatus.WAITING:
+                if registration.pass_review is None and (
+                    event.confirmation_deadline is not None
+                    and command.created_at > event.confirmation_deadline
+                    and hasattr(self.catalog.registrations, "request_pass_review")
+                    and await self._needs_pass(command)
+                ):
+                    review = PassReview(
+                        request_id=command.operation_id,
+                        player=BotIdentity(platform=command.platform, platform_user_id=command.platform_user_id),
+                        identity_group=command.identity_group or f"{command.platform.value}:{command.platform_user_id}",
+                        replaced_event_id=command.payload.replaced_event_id,
+                    )
+                    if not await cast(PassReviewRegistrationRepository, self.catalog.registrations).request_pass_review(
+                        event.event_id,
+                        participant_keys=actor_keys,
+                        review=review,
+                        character_wish=command.payload.character_wish,
+                    ):
+                        raise OperationNotAllowed("Запись изменилась. Проверьте её в списке ваших игр.")
+                    registration.pass_review = review
+                if registration.pass_review is not None:
+                    return MutationResult(
+                        f"Вы подтвердили участие в игре {event_reference(event.name, event.game_date)} "
+                        "после дедлайна выдачи пропусков. Мы не можем гарантировать допуск к игре, "
+                        "но постараемся выяснить, можно ли его оформить.",
+                        buttons=(cancellation_button(event.event_id), main_menu_button()),
+                        pass_review_pending=True,
+                    )
             replaced_event: Event | None = None
             replaced_registration: Registration | None = None
             replaced_participant_key: str | None = None
@@ -807,11 +910,18 @@ class OrderedMutationService:
                         "Вы уже подтвердили участие в другой игре этого дня. "
                         "Начните подтверждение заново и подтвердите замену."
                     )
-                if not conflict_ids and command.payload.replaced_event_id is not None and not already_applied:
+                if (
+                    not conflict_ids
+                    and command.payload.replaced_event_id is not None
+                    and not already_applied
+                    and pass_review is None
+                ):
                     raise OperationNotAllowed(
                         "Игры этого дня больше не пересекаются по времени. Начните подтверждение заново."
                     )
-                if command.payload.replaced_event_id is not None:
+                if command.payload.replaced_event_id is not None and (
+                    conflict_ids or already_applied or pass_review is None
+                ):
                     replaced_event = await self.events.get(command.payload.replaced_event_id)
                     if replaced_event is None or replaced_event.event_id == event.event_id:
                         raise OperationNotAllowed("Игра, участие в которой нужно заменить, не найдена")
@@ -855,7 +965,27 @@ class OrderedMutationService:
                 raise OperationNotAllowed("Для этой игры не задана дата")
             if replaced_event is not None:
                 await self._record_promotions(replaced_event, command, replaced_registration)
-            if linked:
+            if pass_review is not None:
+                applied = await cast(PassReviewRegistrationRepository, self.catalog.registrations).resolve_pass_review(
+                    event.event_id,
+                    operation_id=command.operation_id,
+                    participant_keys=actor_keys,
+                    review=pass_review,
+                    admit=True,
+                    character_wish=command.payload.character_wish,
+                    linked=linked,
+                    replaced_event_id=replaced_event.event_id if replaced_event is not None else None,
+                    replaced_participant_keys=(
+                        replaced_participant_keys
+                        if linked
+                        else [replaced_participant_key]
+                        if replaced_participant_key is not None
+                        else []
+                    ),
+                )
+                if not applied:
+                    raise OperationNotAllowed("Эта заявка больше не ожидает решения.")
+            elif linked:
                 await self.catalog.registrations.confirm_linked(
                     event.event_id,
                     operation_id=command.operation_id,
@@ -974,7 +1104,19 @@ class OrderedMutationService:
                     else [_cancellation_snapshot_entry(registration)],
                 )
             await self._record_promotions(event, command, registration)
-            if linked:
+            if pass_review is not None:
+                applied = await cast(PassReviewRegistrationRepository, self.catalog.registrations).resolve_pass_review(
+                    event.event_id,
+                    operation_id=command.operation_id,
+                    participant_keys=actor_keys,
+                    review=pass_review,
+                    admit=False,
+                    character_wish=registration.character_wish,
+                    linked=linked,
+                )
+                if not applied:
+                    raise OperationNotAllowed("Эта заявка больше не ожидает решения.")
+            elif linked:
                 await self.catalog.registrations.cancel_linked(
                     event.event_id,
                     operation_id=command.operation_id,

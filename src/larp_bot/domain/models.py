@@ -196,6 +196,7 @@ class Operation(StrEnum):
     ENLIST = "ENLIST"
     UPDATE_PROFILE = "UPDATE_PROFILE"
     CONFIRM = "CONFIRM"
+    DECIDE_PASS_REVIEW = "DECIDE_PASS_REVIEW"
     UPDATE_CHARACTER_WISH = "UPDATE_CHARACTER_WISH"
     UPDATE_CO_PLAYER_WISH = "UPDATE_CO_PLAYER_WISH"
     UPDATE_ANSWER = "UPDATE_ANSWER"
@@ -706,6 +707,13 @@ class ScheduledLifecycleEvent(StrictModel):
     archived_at: datetime | None = None
 
 
+class PassReview(StrictModel):
+    request_id: str
+    player: BotIdentity
+    identity_group: str
+    replaced_event_id: str | None = None
+
+
 class Registration(StrictModel):
     event_id: str
     participant_key: str = Field(min_length=43, max_length=64)
@@ -720,6 +728,7 @@ class Registration(StrictModel):
     crossplay: bool | None = None
     character_wish: str = ""
     attendance_status: AttendanceStatus = AttendanceStatus.WAITING
+    pass_review: PassReview | None = None
     last_operation_id: str = ""
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
@@ -773,6 +782,11 @@ class CharacterWishPayload(StrictModel):
         if not normalized:
             raise ValueError("Пожелания не могут быть пустыми")
         return normalized
+
+
+class PassReviewDecisionPayload(StrictModel):
+    request_id: str
+    admit: bool
 
 
 class EmptyPayload(StrictModel):
@@ -856,6 +870,7 @@ CommandPayload = (
     | QuestionPayload
     | CoPlayerWishPayload
     | CharacterWishPayload
+    | PassReviewDecisionPayload
     | ConfirmationDeadlinePayload
     | NotificationPayload
     | EventDetailsPayload
@@ -896,7 +911,7 @@ class OrderedRegistrationCommand(StrictModel):
         # Confirmation decisions span games, so serialize them per player
         # instead of independently per event. Other mutations retain their
         # established per-event ordering.
-        if self.operation is Operation.CONFIRM:
+        if self.operation in {Operation.CONFIRM, Operation.DECIDE_PASS_REVIEW}:
             group = self.identity_group or f"{self.platform.value}:{self.platform_user_id}"
             return f"confirmation:{group}"
         if self.operation is Operation.SCHEDULED_CLOSE_STATISTICS:
@@ -931,9 +946,14 @@ class OrderedRegistrationCommand(StrictModel):
             Operation.CANCEL,
             Operation.REMOVE_PARTICIPANT,
             Operation.PROMOTE_RESERVE_PARTICIPANT,
+            Operation.DECIDE_PASS_REVIEW,
         }
         if self.operation in participant_ops and not self.participant_key:
             raise ValueError("participant_key is required")
+        if self.operation is Operation.DECIDE_PASS_REVIEW and (
+            not isinstance(self.payload, PassReviewDecisionPayload) or not self.identity_group
+        ):
+            raise ValueError("DECIDE_PASS_REVIEW requires its payload and the player's confirmation group")
         if self.operation is Operation.UPDATE_ANSWER and not isinstance(self.payload, AnswerPayload):
             raise ValueError("UPDATE_ANSWER requires AnswerPayload")
         if self.operation is Operation.UPDATE_QUESTION and not isinstance(self.payload, QuestionPayload):

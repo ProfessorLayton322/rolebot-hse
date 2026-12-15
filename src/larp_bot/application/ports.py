@@ -13,6 +13,7 @@ from larp_bot.domain.models import (
     EventStatus,
     OrderedRegistrationCommand,
     PassDetails,
+    PassReview,
     Platform,
     PrivilegedRole,
     Registration,
@@ -426,6 +427,31 @@ class QuestionEventRepository(Protocol):
     """AWS capability; the frozen YDB repository deliberately does not implement it."""
 
     async def set_registration_question(self, event_id: str, question: RegistrationQuestion) -> None: ...
+
+
+class PassReviewRegistrationRepository(RegistrationRepository, Protocol):
+    async def request_pass_review(
+        self,
+        event_id: str,
+        *,
+        participant_keys: Sequence[str],
+        review: PassReview,
+        character_wish: str,
+    ) -> bool: ...
+
+    async def resolve_pass_review(
+        self,
+        event_id: str,
+        *,
+        operation_id: str,
+        participant_keys: Sequence[str],
+        review: PassReview,
+        admit: bool,
+        character_wish: str,
+        linked: bool,
+        replaced_event_id: str | None = None,
+        replaced_participant_keys: Sequence[str] = (),
+    ) -> bool: ...
 
 
 class QuestionRegistrationRepository(RegistrationRepository, Protocol):
